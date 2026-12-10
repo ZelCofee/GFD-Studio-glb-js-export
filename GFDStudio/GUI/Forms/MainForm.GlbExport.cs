@@ -11,9 +11,10 @@ namespace GFDStudio.GUI.Forms
     public partial class MainForm
     {
         private ToolStripMenuItem GlbExportFilesToolStripMenuItem;
+        private ToolStripMenuItem GlbExportMultipleAnimationsToolStripMenuItem;
         private ToolStripMenuItem GlbExportDirectoryToolStripMenuItem;
 
-        /// <summary>Cria os dois itens no menu Tools. Chamado uma vez pelo construtor do MainForm.</summary>
+        /// <summary>Cria os itens de exportação no menu Tools. Chamado uma vez pelo construtor do MainForm.</summary>
         private void InitializeGlbExportMenu()
         {
             GlbExportFilesToolStripMenuItem = new ToolStripMenuItem
@@ -25,6 +26,15 @@ namespace GFDStudio.GUI.Forms
             };
             GlbExportFilesToolStripMenuItem.Click += GlbExportFilesToolStripMenuItem_Click;
 
+            GlbExportMultipleAnimationsToolStripMenuItem = new ToolStripMenuItem
+            {
+                AutoSize = false,
+                Name = "GlbExportMultipleAnimationsToolStripMenuItem",
+                Size = new System.Drawing.Size( 421, 26 ),
+                Text = "Export Model + Multiple Animation Packs to GLB/JS",
+            };
+            GlbExportMultipleAnimationsToolStripMenuItem.Click += GlbExportMultipleAnimationsToolStripMenuItem_Click;
+
             GlbExportDirectoryToolStripMenuItem = new ToolStripMenuItem
             {
                 AutoSize = false,
@@ -35,6 +45,7 @@ namespace GFDStudio.GUI.Forms
             GlbExportDirectoryToolStripMenuItem.Click += GlbExportDirectoryToolStripMenuItem_Click;
 
             toolsToolStripMenuItem.DropDownItems.Add( GlbExportFilesToolStripMenuItem );
+            toolsToolStripMenuItem.DropDownItems.Add( GlbExportMultipleAnimationsToolStripMenuItem );
             toolsToolStripMenuItem.DropDownItems.Add( GlbExportDirectoryToolStripMenuItem );
         }
 
@@ -54,6 +65,33 @@ namespace GFDStudio.GUI.Forms
             if ( output == null ) return;
 
             RunGlbExport( files, null, output );
+        }
+
+        private void GlbExportMultipleAnimationsToolStripMenuItem_Click( object sender, EventArgs e )
+        {
+            string modelPath;
+            using ( var dialog = new OpenFileDialog() )
+            {
+                dialog.Title = "Selecione um modelo (.gmd / .gfs)";
+                dialog.Filter = "Modelos GFD (*.gmd;*.gfs)|*.gmd;*.gfs";
+                if ( dialog.ShowDialog() != DialogResult.OK ) return;
+                modelPath = dialog.FileName;
+            }
+
+            string[] animationPackPaths;
+            using ( var dialog = new OpenFileDialog() )
+            {
+                dialog.Title = "Selecione uma ou mais animações (.gap)";
+                dialog.Filter = "Pacotes de animação (*.gap)|*.gap";
+                dialog.Multiselect = true;
+                if ( dialog.ShowDialog() != DialogResult.OK ) return;
+                animationPackPaths = dialog.FileNames;
+            }
+
+            var output = AskDirectory( "Selecione a pasta onde os .glb e .js serão salvos." );
+            if ( output == null ) return;
+
+            RunGlbExport( new[] { modelPath }, null, output, animationPackPaths );
         }
 
         private void GlbExportDirectoryToolStripMenuItem_Click( object sender, EventArgs e )
@@ -82,17 +120,19 @@ namespace GFDStudio.GUI.Forms
             return dialog.ShowDialog() == true ? dialog.SelectedPath : null;
         }
 
-        private void RunGlbExport( System.Collections.Generic.IEnumerable<string> files, string rootDirectory, string outputDirectory )
+        private void RunGlbExport( System.Collections.Generic.IEnumerable<string> files, string rootDirectory, string outputDirectory,
+                                   System.Collections.Generic.IEnumerable<string> additionalAnimationPackPaths = null )
         {
             // 1024 px por lado deixa cada persona leve para o app; use 0 para manter o tamanho original.
-            var options = new GlbExportOptions { MaxTextureSize = 1024, WriteJsModule = true, KeepGlb = true };
+            var options = new GlbExportOptions { MaxTextureSize = 1024, IncludeBlendAnimations = true, WriteJsModule = true, KeepGlb = true };
             var oldTitle = Text;
             var oldCursor = Cursor.Current;
             Cursor.Current = Cursors.WaitCursor;
             try
             {
                 var result = GlbBatchExporter.Run( files, rootDirectory, outputDirectory, options, useAllGapsWhenNoNameMatch: true,
-                                                   progress: text => { Text = oldTitle + " - exportando " + text; Application.DoEvents(); } );
+                                                   progress: text => { Text = oldTitle + " - exportando " + text; Application.DoEvents(); },
+                                                   additionalAnimationPackPaths: additionalAnimationPackPaths );
                 MessageBox.Show( $"Exportados (.glb + .js): {result.Exported}\nCom erro: {result.Failed}\n\nVeja os detalhes em:\n{result.LogPath}\n\nLista para o app:\n{result.ManifestPath}",
                                  "Exportar para GLB" );
             }

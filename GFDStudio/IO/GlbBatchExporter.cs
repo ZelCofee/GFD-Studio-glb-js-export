@@ -19,7 +19,7 @@ namespace GFDStudio.IO
     }
 
     /// <summary>
-    /// Exporta vários modelos (.gmd/.gfs) para .glb, juntando as animações embutidas e as dos .gap vizinhos.
+    /// Exporta modelos (.gmd/.gfs) para .glb, juntando animações embutidas, .gap vizinhos e pacotes selecionados.
     /// Também gera manifest.json e export_log.txt na pasta de saída.
     /// </summary>
     public static class GlbBatchExporter
@@ -28,14 +28,19 @@ namespace GFDStudio.IO
         /// <param name="rootDirectory">se informado, a estrutura de subpastas relativa a ele é mantida na saída</param>
         /// <param name="outputDirectory">pasta de saída</param>
         /// <param name="useAllGapsWhenNoNameMatch">se nenhum .gap começa com o nome do modelo, usa todos os .gap da pasta</param>
+        /// <param name="additionalAnimationPackPaths">arquivos .gap adicionais combinados com cada modelo</param>
         public static GlbBatchResult Run( IEnumerable<string> modelPaths, string rootDirectory, string outputDirectory,
-                                          GlbExportOptions options, bool useAllGapsWhenNoNameMatch, Action<string> progress = null )
+                                          GlbExportOptions options, bool useAllGapsWhenNoNameMatch, Action<string> progress = null,
+                                          IEnumerable<string> additionalAnimationPackPaths = null )
         {
             Directory.CreateDirectory( outputDirectory );
             var log = new List<string>();
             var manifest = new List<object>();
             var result = new GlbBatchResult();
             var gapCache = new Dictionary<string, AnimationPack>( StringComparer.OrdinalIgnoreCase );
+            var additionalGapPaths = ( additionalAnimationPackPaths ?? Enumerable.Empty<string>() )
+                .Distinct( StringComparer.OrdinalIgnoreCase )
+                .ToList();
 
             var paths = modelPaths.ToList();
             for ( int i = 0; i < paths.Count; i++ )
@@ -59,12 +64,19 @@ namespace GFDStudio.IO
                     // animações embutidas no próprio modelo
                     AddAnimations( sources, pack.AnimationPack, baseName, options );
 
-                    // .gap na mesma pasta
-                    foreach ( var gapPath in FindGaps( path, baseName, useAllGapsWhenNoNameMatch ) )
+                    // .gap na mesma pasta e arquivos selecionados manualmente
+                    var gapPaths = FindGaps( path, baseName, useAllGapsWhenNoNameMatch )
+                        .Concat( additionalGapPaths )
+                        .Distinct( StringComparer.OrdinalIgnoreCase );
+                    foreach ( var gapPath in gapPaths )
                     {
                         try
                         {
-                            if ( !gapCache.TryGetValue( gapPath, out var gap ) )
+                            AnimationPack gap;
+                            bool explicitlySelected = additionalGapPaths.Contains( gapPath, StringComparer.OrdinalIgnoreCase );
+                            if ( explicitlySelected )
+                                gap = ModuleImportUtilities.ImportFile<AnimationPack>( gapPath );
+                            else if ( !gapCache.TryGetValue( gapPath, out gap ) )
                                 gapCache[gapPath] = gap = ModuleImportUtilities.ImportFile<AnimationPack>( gapPath );
 
                             if ( gap == null ) continue;
