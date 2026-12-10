@@ -1,7 +1,6 @@
 ﻿using System.IO;
 using GFDLibrary;
 using GFDLibrary.Conversion.AssimpNet;
-using GFDLibrary.Conversion.FbxSdk;
 
 namespace GFDStudio.FormatModules
 {
@@ -9,15 +8,8 @@ namespace GFDStudio.FormatModules
     {
         public static void ExportFile( ModelPack modelPack, string path )
         {
-            var ext = Path.GetExtension( path );
-            if ( ext.Equals( ".fbx", System.StringComparison.OrdinalIgnoreCase ) )
-            {
-                FbxSdkModelPackExporter.ExportFile( modelPack, path, new FbxSdkModelPackExporterConfig() );
-            }
-            else
-            {
-                AssimpNetModelPackExporter.ExportFile( modelPack, path );
-            }
+            // FBX SDK removido do build: todos os formatos passam pelo Assimp.
+            AssimpNetModelPackExporter.ExportFile( modelPack, path );
         }
     }
 }
