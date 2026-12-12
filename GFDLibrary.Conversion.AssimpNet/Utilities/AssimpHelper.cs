@@ -45,6 +45,19 @@ namespace GFDLibrary.Conversion.AssimpNet.Utilities
         }
 
         /// <summary>
+        /// Imports editor-generated GLB scene assets without Assimp post-processing.
+        /// The exporter already writes indexed triangles and valid vertex attributes. Avoid
+        /// native post-process passes here because they can crash while handling animated skins.
+        /// </summary>
+        public static Scene ImportSceneForEditingScene(string path)
+        {
+            using (var aiContext = new AssimpContext())
+            {
+                return aiContext.ImportFile(path, PostProcessSteps.None);
+            }
+        }
+
+        /// <summary>
         /// Determines the best target scene node for the mesh.
         /// </summary>
         /// <typeparam name="T"></typeparam>

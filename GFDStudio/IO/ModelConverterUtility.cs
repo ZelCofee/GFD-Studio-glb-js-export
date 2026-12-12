@@ -47,5 +47,23 @@ namespace GFDStudio.IO
                 return AssimpNetModelPackConverter.ConvertFromAssimpScene( path, options );
             }
         }
+
+        /// <summary>Imports a scene asset without displaying the interactive conversion dialog.</summary>
+        public static (ModelPack ModelPack, Assimp.Scene AssimpScene) ConvertAssimpModelForScene(string path)
+        {
+            AppDiagnostics.SetStage($"Starting raw Assimp import for scene asset '{path}' (no post-processing)");
+            var scene = AssimpHelper.ImportSceneForEditingScene(path);
+            if (scene == null)
+                throw new System.IO.InvalidDataException($"Assimp could not import scene asset '{path}'.");
+
+            AppDiagnostics.Write("SCENE", $"Assimp imported '{path}' with {scene.MeshCount} meshes and {scene.MaterialCount} materials.");
+            AppDiagnostics.SetStage($"Preparing default model conversion options for '{path}'");
+            var viewModel = new ModelConverterOptionsViewModel();
+            var options = viewModel.MapToModelConverterOptions();
+
+            AppDiagnostics.SetStage($"Converting Assimp scene data for '{path}'");
+            var pack = AssimpNetModelPackConverter.ConvertFromAssimpScene(scene, path, options);
+            return (pack, scene);
+        }
     }
 }

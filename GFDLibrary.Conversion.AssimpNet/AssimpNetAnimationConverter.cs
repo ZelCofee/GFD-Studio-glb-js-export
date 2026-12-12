@@ -14,6 +14,22 @@ namespace GFDLibrary.Conversion.AssimpNet
             return ConvertFromAssimpScene( aiScene, options );
         }
 
+        public static System.Collections.Generic.List<(string Name, Animation Animation)> ConvertAllFromAssimpScene(
+            string filePath, AnimationConverterOptions options )
+        {
+            var aiScene = AssimpHelper.ImportScene( filePath );
+            return ConvertAllFromAssimpScene(aiScene, options);
+        }
+
+        public static System.Collections.Generic.List<(string Name, Animation Animation)> ConvertAllFromAssimpScene(
+            Ai.Scene aiScene, AnimationConverterOptions options)
+        {
+            if ( aiScene?.Animations == null ) return new System.Collections.Generic.List<(string, Animation)>();
+            return aiScene.Animations.Select( ( animation, index ) =>
+                ( string.IsNullOrWhiteSpace( animation.Name ) ? $"Animation {index + 1}" : animation.Name,
+                  ConvertFromAssimpScene( aiScene, animation, options ) ) ).ToList();
+        }
+
         private static Animation ConvertFromAssimpScene( Ai.Scene aiScene, AnimationConverterOptions options )
         {
             var aiAnimation = aiScene.Animations.FirstOrDefault();

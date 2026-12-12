@@ -13,11 +13,16 @@ namespace GFDLibrary.Conversion.AssimpNet
     {
         public static ModelPack ConvertFromAssimpScene( string filePath, ModelConverterOptions options )
         {
-            // For importing textures
-            string baseDirectoryPath = Path.GetDirectoryName( filePath );
-
             // Import scene
             var aiScene = AssimpHelper.ImportScene( filePath );
+            return ConvertFromAssimpScene(aiScene, filePath, options);
+        }
+
+        public static ModelPack ConvertFromAssimpScene(Ai.Scene aiScene, string filePath, ModelConverterOptions options)
+        {
+            if (aiScene == null) throw new InvalidDataException($"Assimp could not import '{filePath}'.");
+            // For importing textures
+            string baseDirectoryPath = Path.GetDirectoryName(filePath);
 
             // Build textures & Materials
             var model = new ModelPack( options.Version );
@@ -113,7 +118,9 @@ namespace GFDLibrary.Conversion.AssimpNet
             }
             else if ( relativeFilePath.EndsWith( ".dds", StringComparison.InvariantCultureIgnoreCase ) )
             {
-                texture = new Texture( textureName, TextureFormat.DDS, File.ReadAllBytes( fullFilePath ) );
+                var ddsData = File.ReadAllBytes( fullFilePath );
+                NormalizePremultipliedDxt2Header( ddsData );
+                texture = new Texture( textureName, TextureFormat.DDS, ddsData );
 
             }
             else
@@ -125,6 +132,18 @@ namespace GFDLibrary.Conversion.AssimpNet
                 texture.IsTexSourceExternal = true;
 
             return TextureInfo.GetTextureInfo( texture );
+        }
+
+        private static void NormalizePremultipliedDxt2Header( byte[] ddsData )
+        {
+            // DXT2 has the same BC2 blocks as DXT3; DXT2 only marks the RGB
+            // channels as premultiplied. Several DDS readers reject the DXT2
+            // FourCC outright, so expose the equivalent DXT3 block layout.
+            const int fourCcOffset = 84;
+            if ( ddsData != null && ddsData.Length >= fourCcOffset + 4 &&
+                 ddsData[fourCcOffset] == (byte)'D' && ddsData[fourCcOffset + 1] == (byte)'X' &&
+                 ddsData[fourCcOffset + 2] == (byte)'T' && ddsData[fourCcOffset + 3] == (byte)'2' )
+                ddsData[fourCcOffset + 3] = (byte)'3';
         }
 
         private static bool HasAlpha( TexturePixelFormat pixelFormat )

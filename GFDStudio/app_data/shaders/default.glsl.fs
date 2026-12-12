@@ -85,8 +85,11 @@ uniform float uMatToonShadowFactor;
 #define ToonFlag_LIGHTDIFFUSEALPHA (1 << 6)
 #define ToonFlag_LIGHTLIGHTALPHA (1 << 7)
 
-const vec3 ENV_AmbientColor = vec3(0.8);
-const vec3 ENV_DiffuseColor = vec3(1.0);
+uniform vec3 uSceneAmbientColor;
+uniform vec3 uSceneDiffuseColor;
+uniform vec3 uSceneLightDirection;
+#define ENV_AmbientColor uSceneAmbientColor
+#define ENV_DiffuseColor uSceneDiffuseColor
 const vec3 ENV_SpecularColor = vec3(1.0);
 
 int bitfieldExtract(int value, int offset, int bits) {
@@ -129,7 +132,7 @@ vec4 ShaderInfo(vec4 normalColor) {
     */
     float specular = 0.0;
     float phongShadow = 1.0;
-    const vec3 lightDirection = normalize(vec3(90.0, 45.0, 90.0));
+    vec3 lightDirection = normalize(uSceneLightDirection);
     vec3 eyePos = normalize(-fPosition);
     if(hasMatFlag(MatFlag_EnableLight2)) {
         phongShadow = dot(lightDirection, normalColor.xyz);

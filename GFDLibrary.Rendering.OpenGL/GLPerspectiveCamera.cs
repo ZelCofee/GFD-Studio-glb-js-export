@@ -14,6 +14,8 @@ namespace GFDLibrary.Rendering.OpenGL
         /// Gets or sets the aspect ratio.
         /// </summary>
         public float AspectRatio { get; set; }
+        /// <summary>Optional world-space look-at target used by scene editing.</summary>
+        public Vector3? LookAtTarget { get; set; }
         /// <summary>
         /// Gets or sets the position of the model.
         /// </summary>
@@ -53,6 +55,9 @@ namespace GFDLibrary.Rendering.OpenGL
         {
             get
             {
+                if ( LookAtTarget.HasValue )
+                    return Matrix4.LookAt( Translation, LookAtTarget.Value, Vector3.UnitY );
+
                 var view = Matrix4.LookAt(
                     Translation,
                     Translation - Vector3.UnitZ,

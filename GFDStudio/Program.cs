@@ -9,6 +9,7 @@ using System.Windows.Forms;
 using GFDLibrary;
 using GFDLibrary.Conversion.AssimpNet.Utilities;
 using GFDStudio.GUI.Forms;
+using GFDStudio.IO;
 
 namespace GFDStudio
 {
@@ -27,6 +28,21 @@ namespace GFDStudio
         [STAThread]
         private static void Main( string[] args )
         {
+            AppDiagnostics.SetStage("Application startup");
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) =>
+            {
+                AppDiagnostics.LogUnhandled("Windows Forms UI thread", e.Exception);
+                MessageBox.Show($"O GFD Studio encontrou um erro inesperado.\n\nLog: {AppDiagnostics.LogPath}\n\n{e.Exception.Message}",
+                    "GFD Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                AppDiagnostics.LogUnhandled("AppDomain", e.ExceptionObject as Exception);
+            System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, e) =>
+            {
+                AppDiagnostics.LogUnhandled("Background task", e.Exception);
+                e.SetObserved();
+            };
 #if WINDOWS && DEBUG
             AllocConsole();
 #endif
@@ -57,11 +73,14 @@ namespace GFDStudio
             //    Application.Run( form );
             //}
 
+            AppDiagnostics.SetStage("Creating main window");
             using ( var mainForm = new MainForm() )
             {
+                AppDiagnostics.SetStage("Main window created");
                 if ( args.Length > 0 && File.Exists( args[0] ) )
                     mainForm.OpenFile( args[0] );
 
+                AppDiagnostics.SetStage("Main message loop");
                 Application.Run( mainForm );
             }
         }

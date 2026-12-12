@@ -14,6 +14,7 @@ using GFDLibrary.Animations;
 using GFDLibrary.Models;
 using GFDLibrary.Rendering.OpenGL;
 using GFDStudio.DataManagement;
+using GFDStudio.IO;
 using Color = System.Drawing.Color;
 using Quaternion = OpenTK.Quaternion;
 using Vector3 = OpenTK.Vector3;
@@ -57,6 +58,14 @@ namespace GFDStudio.GUI.Controls
         // Model
         private GLModel mModel;
         private bool mIsModelLoaded;
+        private bool mSceneMode;
+        private readonly List<(GLModel Model, ScenePreviewItem Item)> mSceneModels = new List<(GLModel, ScenePreviewItem)>();
+        private readonly HashSet<GLModel> mSceneRenderFailures = new HashSet<GLModel>();
+        private bool mSceneFirstRenderPending;
+        private float mSceneCameraMoveSpeed = 1f;
+        private float mSceneAnimationSpeed = 1f;
+        private bool mSceneAnimationLoop = true;
+        private SceneLightingSettings mSceneLighting = new SceneLightingSettings();
         private bool mIsFieldModel;
         private Archive mFieldTextures;
         private Mesh mSelectedMesh;
@@ -116,6 +125,7 @@ namespace GFDStudio.GUI.Controls
         public event EventHandler<Animation> AnimationLoaded;
         public event EventHandler<AnimationPlaybackState> AnimationPlaybackStateChanged;
         public event EventHandler<double> AnimationTimeChanged;
+        public event EventHandler SceneCameraChanged;
 
         private ModelViewControl() : base(
             new GraphicsMode( 32, 24, 0, 4 ),
@@ -127,6 +137,7 @@ namespace GFDStudio.GUI.Controls
             GraphicsContextFlags.ForwardCompatible )
 #endif
         {
+            TabStop = true;
             InitializeComponent();
 
             // make the control fill up the space of the parent cotnrol
@@ -404,30 +415,8 @@ namespace GFDStudio.GUI.Controls
                 UnloadModel();
             }
 
-            // Load model into optimized format
-            mModel = new GLModel( modelPack, ( material, textureName ) =>
-            {
-                if (string.IsNullOrWhiteSpace(textureName))
-                    return null;
-                if ( mIsFieldModel && mFieldTextures.TryOpenFile( textureName, out var textureStream ) )
-                {
-                    using ( textureStream )
-                    {
-                        var texture = new FieldTexturePS3( textureStream );
-                        return new GLTexture( texture );
-                    }
-                }
-                else if ( modelPack.Textures.TryGetTexture( textureName, out var texture ) )
-                {
-                    return new GLTexture( texture );
-                }
-                else
-                {
-                    Trace.TraceWarning( $"tTexture '{textureName}' used by material '{material.Name}' is missing" );
-                }
-
-                return null;
-            } );
+            mSceneMode = false;
+            mModel = CreateGLModel(modelPack);
 
             foreach ( var node in modelPack.Model.Nodes.Where( x => x.HasAttachments ) )
             {
@@ -464,6 +453,128 @@ namespace GFDStudio.GUI.Controls
             }
 
             Invalidate();
+        }
+
+        public void LoadScene(IEnumerable<ScenePreviewItem> items)
+        {
+            if (!mCanRender) return;
+            MakeCurrent();
+            bool preserveCamera = mSceneMode && mCamera != null;
+            var previousCameraPosition = mCamera?.Translation ?? Vector3.Zero;
+            var previousCameraTarget = mCamera?.LookAtTarget;
+            var previousCameraFov = mCamera?.FieldOfView ?? 45f;
+            UnloadModel();
+            mSceneRenderFailures.Clear();
+            mSceneFirstRenderPending = true;
+            mSceneMode = true;
+            foreach (var item in items ?? Enumerable.Empty<ScenePreviewItem>())
+            {
+                if (item?.ModelPack?.Model == null) continue;
+                var model = CreateGLModel(item.ModelPack);
+                if (item.Animation != null) model.LoadAnimation(item.Animation);
+                mSceneModels.Add((model, item));
+            }
+            mIsModelLoaded = mSceneModels.Count > 0;
+            AnimationPlayback = AnimationPlaybackState.Stopped;
+            Animation = mSceneModels.Select(x => x.Item.Animation).FirstOrDefault(x => x != null);
+            AnimationTime = 0;
+            if (Animation != null) AnimationLoaded?.Invoke(this, Animation);
+            if (mIsModelLoaded)
+            {
+                InitializeCamera();
+                if (preserveCamera && mCamera != null)
+                {
+                    mCamera.Translation = previousCameraPosition;
+                    mCamera.LookAtTarget = previousCameraTarget;
+                    mCamera.FieldOfView = previousCameraFov;
+                }
+            }
+            Invalidate();
+        }
+
+        public void ClearScene()
+        {
+            if (!mCanRender) return;
+            MakeCurrent();
+            UnloadModel();
+            AnimationPlayback = AnimationPlaybackState.Stopped;
+            Animation = null;
+            Invalidate();
+        }
+
+        public void SetSceneCameraFov(float fieldOfView)
+        {
+            if (mCamera == null) return;
+            mCamera.FieldOfView = Math.Clamp(fieldOfView, 5f, 120f);
+            Invalidate();
+        }
+
+        public void SetSceneCameraMoveSpeed(float speed) => mSceneCameraMoveSpeed = Math.Clamp(speed, 0.01f, 10000f);
+
+        public void SetSceneCamera(Vector3 position, Vector3 target, float fieldOfView)
+        {
+            if (mCamera == null) return;
+            var offset = position - target;
+            if (offset.Length < 0.0001f) { offset = OpenTK.Vector3.UnitZ * 0.25f; position = target + offset; }
+            mCamera.Translation = position;
+            mCamera.LookAtTarget = target;
+            mCamera.FieldOfView = Math.Clamp(fieldOfView, 5f, 120f);
+            UpdateSceneCameraNearPlane();
+            Invalidate();
+            SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void UpdateSceneCameraNearPlane()
+        {
+            if (mCamera?.LookAtTarget is OpenTK.Vector3 target)
+                mCamera.ZNear = Math.Clamp((mCamera.Translation - target).Length * 0.001f, 0.0001f, 1f);
+        }
+
+        public void FrameScene()
+        {
+            if (!mIsModelLoaded) return;
+            InitializeCamera();
+            UpdateSceneCameraNearPlane();
+            Invalidate();
+            SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void SetSceneAnimationSpeed(float speed) => mSceneAnimationSpeed = Math.Clamp(speed, 0.01f, 8f);
+
+        public void SetSceneAnimationLoop(bool loop) => mSceneAnimationLoop = loop;
+
+        public void SetSceneLighting(SceneLightingSettings settings)
+        {
+            mSceneLighting = settings ?? new SceneLightingSettings();
+            Invalidate();
+        }
+
+        public (System.Numerics.Vector3 Position, System.Numerics.Vector3 Target, float FieldOfView) GetSceneCamera()
+        {
+            if (mCamera == null) return (new System.Numerics.Vector3(0, 300, 1400), new System.Numerics.Vector3(0, 300, 0), 45f);
+            if (mCamera.LookAtTarget.HasValue)
+                return (mCamera.Translation.ToNumerics(), mCamera.LookAtTarget.Value.ToNumerics(), mCamera.FieldOfView);
+            if (!System.Numerics.Matrix4x4.Invert(mCamera.View.ToNumerics(), out var inverse))
+                return (new System.Numerics.Vector3(0, 300, 1400), new System.Numerics.Vector3(0, 300, 0), mCamera.FieldOfView);
+            var position = System.Numerics.Vector3.Transform(System.Numerics.Vector3.Zero, inverse);
+            var forward = System.Numerics.Vector3.Normalize(System.Numerics.Vector3.TransformNormal(-System.Numerics.Vector3.UnitZ, inverse));
+            return (position, position + forward * 500f, mCamera.FieldOfView);
+        }
+
+        private GLModel CreateGLModel(ModelPack modelPack)
+        {
+            return new GLModel(modelPack, (material, textureName) =>
+            {
+                if (string.IsNullOrWhiteSpace(textureName)) return null;
+                if (mIsFieldModel && mFieldTextures != null && mFieldTextures.TryOpenFile(textureName, out var textureStream))
+                {
+                    using (textureStream) return new GLTexture(new FieldTexturePS3(textureStream));
+                }
+                if (modelPack.Textures != null && modelPack.Textures.TryGetTexture(textureName, out var texture))
+                    return new GLTexture(texture);
+                Trace.TraceWarning($"Texture '{textureName}' used by material '{material.Name}' is missing");
+                return null;
+            });
         }
 
         public void LoadAnimation( Animation animation, bool reset = true )
@@ -532,8 +643,18 @@ namespace GFDStudio.GUI.Controls
 
             if ( AnimationPlayback == AnimationPlaybackState.Playing )
             {
-                var nextAnimationTime = AnimationTime + ( deltaTime * Animation.Speed.GetValueOrDefault( 1f ) );
-                AnimationTime = nextAnimationTime >= Animation.Duration ? 0 : nextAnimationTime;
+                var nextAnimationTime = AnimationTime + ( deltaTime * Animation.Speed.GetValueOrDefault( 1f ) * mSceneAnimationSpeed );
+                if (nextAnimationTime >= Animation.Duration)
+                {
+                    if (mSceneAnimationLoop)
+                        AnimationTime = Animation.Duration > 0 ? nextAnimationTime % Animation.Duration : 0;
+                    else
+                    {
+                        AnimationTime = Animation.Duration;
+                        AnimationPlayback = AnimationPlaybackState.Paused;
+                    }
+                }
+                else AnimationTime = nextAnimationTime;
             }
 
             action();
@@ -553,12 +674,51 @@ namespace GFDStudio.GUI.Controls
 
             ExecuteTimedCallback( () =>
             {
+                bool isFirstSceneFrame = mSceneMode && mSceneFirstRenderPending;
+                if (isFirstSceneFrame) AppDiagnostics.SetStage("Starting the first Velvet Room OpenGL frame");
                 // clear the buffers
                 GL.Clear( ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit );
 
                 DrawGrid( mCamera.View, mCamera.Projection );
 
-                if ( mIsModelLoaded )
+                if (mSceneMode)
+                {
+                    var lights = mSceneLighting.Lights.Where(x => x.Enabled).ToList();
+                    float lightTime = (float)(Environment.TickCount64 / 1000.0);
+                    float pulse = lights.Where(x => x.Dynamic).Sum(x => MathF.Sin(lightTime * x.PulseSpeed * MathF.Tau) * x.PulseAmount);
+                    float lightScale = lights.Count == 0 ? 0f : Math.Max(0f, lights.Average(x => x.Intensity + (x.Dynamic ? pulse : 0f)));
+                    var diffuse = lights.Count == 0 ? System.Numerics.Vector3.Zero : lights.Aggregate(System.Numerics.Vector3.Zero, (sum, light) => sum + light.Color * Math.Max(0f, light.Intensity + (light.Dynamic ? pulse : 0f))) / lights.Count;
+                    var directionVector = lights.Count == 0 ? System.Numerics.Vector3.Zero :
+                        lights.Aggregate(System.Numerics.Vector3.Zero, (sum, light) => sum + (light.Position - light.Target) * Math.Max(0.001f, light.Intensity));
+                    var direction = directionVector.LengthSquared() < 0.0001f ? System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(1, 1, 1)) : System.Numerics.Vector3.Normalize(directionVector);
+                    foreach (var entry in mSceneModels)
+                    {
+                        if (!entry.Item.Visible || mSceneRenderFailures.Contains(entry.Model)) continue;
+                        var transform = System.Numerics.Matrix4x4.CreateScale(entry.Item.Scale) *
+                                        System.Numerics.Matrix4x4.CreateFromYawPitchRoll(entry.Item.Rotation.Y, entry.Item.Rotation.X, entry.Item.Rotation.Z);
+                        transform.Translation = entry.Item.Position;
+                        try
+                        {
+                            entry.Model.Draw(new DrawContext
+                            {
+                                ShaderRegistry = mShaderRegistry,
+                                Camera = mCamera,
+                                AnimationTime = AnimationTime,
+                                ModelTransform = transform,
+                                SceneAmbientColor = mSceneLighting.AmbientColor * mSceneLighting.AmbientIntensity,
+                                SceneDiffuseColor = diffuse * lightScale,
+                                SceneLightDirection = direction
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            mSceneRenderFailures.Add(entry.Model);
+                            Trace.TraceError($"Velvet Room preview skipped '{entry.Item.Name}' after a render error: {ex}");
+                            AppDiagnostics.Write("SCENE RENDER ERROR", $"Preview failed for scene object '{entry.Item.Name}'.", ex);
+                        }
+                    }
+                }
+                else if ( mIsModelLoaded )
                 {
                     // Draw model
                     mModel.Draw( new DrawContext()
@@ -587,6 +747,11 @@ namespace GFDStudio.GUI.Controls
                 //DrawLine( mRaypickStart, mRaypickEnd, new Vector4( 1, 0, 0, 1 ) );
 
                 SwapBuffers();
+                if (isFirstSceneFrame)
+                {
+                    mSceneFirstRenderPending = false;
+                    AppDiagnostics.SetStage("First Velvet Room OpenGL frame completed");
+                }
             } );
         }
 
@@ -608,7 +773,7 @@ namespace GFDStudio.GUI.Controls
         /// <param name="e"></param>
         protected override void OnResize( EventArgs e )
         {
-            if ( !mCanRender || !mIsModelLoaded )
+            if ( !mCanRender || !mIsModelLoaded || mCamera == null || Width <= 0 || Height <= 0 )
                 return;
 
             mCamera.AspectRatio = (float)Width / Height;
@@ -671,23 +836,31 @@ namespace GFDStudio.GUI.Controls
 
         private void UnloadModel()
         {
-            if ( !mIsModelLoaded )
-                return;
-
+            foreach (var entry in mSceneModels) entry.Model.Dispose();
+            mSceneModels.Clear();
+            mSceneMode = false;
+            mCamera = null;
+            if (mModel != null)
+            {
+                mModel.Dispose();
+                mModel = null;
+            }
             mIsModelLoaded = false;
-            mModel.Dispose();
         }
 
         private void InitializeCamera()
         {
             var cameraFov = 45f;
 
+            var cameraModelPack = mSceneMode ? mSceneModels.Select(x => x.Model.ModelPack).FirstOrDefault() : mModel?.ModelPack;
+            if (cameraModelPack?.Model == null) return;
+
             BoundingSphere bSphere;
-            if ( !mModel.ModelPack.Model.BoundingSphere.HasValue )
+            if ( !cameraModelPack.Model.BoundingSphere.HasValue )
             {
-                if ( mModel.ModelPack.Model.BoundingBox.HasValue )
+                if ( cameraModelPack.Model.BoundingBox.HasValue )
                 {
-                    bSphere = BoundingSphere.Calculate( mModel.ModelPack.Model.BoundingBox.Value );
+                    bSphere = BoundingSphere.Calculate( cameraModelPack.Model.BoundingBox.Value );
                 }
                 else
                 {
@@ -696,11 +869,37 @@ namespace GFDStudio.GUI.Controls
             }
             else
             {
-                bSphere = mModel.ModelPack.Model.BoundingSphere.Value;
+                bSphere = cameraModelPack.Model.BoundingSphere.Value;
             }
 
+            float aspectRatio = Height > 0 ? (float)Width / Height : 1f;
             mCamera = new GLPerspectiveCamera( 1f, 100000f, cameraFov,
-                                (float)Width / (float)Height, bSphere, Vector3.Zero, Vector3.Zero );
+                                aspectRatio, bSphere, Vector3.Zero, Vector3.Zero );
+            if (mSceneMode)
+            {
+                var boundsMin = new System.Numerics.Vector3(float.PositiveInfinity);
+                var boundsMax = new System.Numerics.Vector3(float.NegativeInfinity);
+                bool hasBounds = false;
+                foreach (var entry in mSceneModels)
+                {
+                    if (!entry.Item.Visible) continue;
+                    var model = entry.Model.ModelPack.Model;
+                    var sphere = model.BoundingSphere ?? (model.BoundingBox.HasValue ? BoundingSphere.Calculate(model.BoundingBox.Value) : new BoundingSphere(System.Numerics.Vector3.Zero, 1f));
+                    var center = sphere.Center * entry.Item.Scale + entry.Item.Position;
+                    float radius = sphere.Radius * Math.Max(Math.Abs(entry.Item.Scale.X), Math.Max(Math.Abs(entry.Item.Scale.Y), Math.Abs(entry.Item.Scale.Z)));
+                    var min = center - new System.Numerics.Vector3(radius);
+                    var max = center + new System.Numerics.Vector3(radius);
+                    boundsMin = System.Numerics.Vector3.Min(boundsMin, min);
+                    boundsMax = System.Numerics.Vector3.Max(boundsMax, max);
+                    hasBounds = true;
+                }
+                var target = hasBounds ? (boundsMin + boundsMax) * 0.5f : System.Numerics.Vector3.Zero;
+                float sceneRadius = hasBounds ? Math.Max((boundsMax - boundsMin).Length() * 0.5f, 1f) : Math.Max(bSphere.Radius, 1f);
+                float distance = sceneRadius / MathF.Sin(MathHelper.DegreesToRadians(cameraFov * 0.5f)) * 1.15f;
+                var cameraPosition = target + new System.Numerics.Vector3(0, sceneRadius * 0.22f, distance);
+                mCamera.LookAtTarget = new Vector3(target.X, target.Y, target.Z);
+                mCamera.Translation = new Vector3(cameraPosition.X, cameraPosition.Y, cameraPosition.Z);
+            }
         }
 
         //
@@ -807,6 +1006,12 @@ namespace GFDStudio.GUI.Controls
 
         private bool Raypick(int mouseX, int mouseY)
         {
+            // Scene previews use mSceneModels and leave mModel null. Ray picking
+            // is currently only implemented for the single-model editor.
+            if ( !mIsModelLoaded || mModel?.Nodes == null || mCamera == null ||
+                 ClientRectangle.Width <= 0 || ClientRectangle.Height <= 0 )
+                return false;
+
             // Step 1: Convert mouse position to NDC
             var x = ( 2.0f * mouseX ) / ClientRectangle.Width - 1.0f;
             var y = 1.0f - ( 2.0f * mouseY ) / ClientRectangle.Height;
@@ -896,6 +1101,11 @@ namespace GFDStudio.GUI.Controls
             if ( e.Button == MouseButtons.Left )
                 Raypick( e.X, e.Y );
         }
+        protected override void OnMouseDown(System.Windows.Forms.MouseEventArgs e)
+        {
+            Focus();
+            base.OnMouseDown(e);
+        }
         protected override void OnMouseMove( System.Windows.Forms.MouseEventArgs e )
         {
             if ( !mIsModelLoaded )
@@ -904,6 +1114,41 @@ namespace GFDStudio.GUI.Controls
             bool right = e.Button.HasFlag( MouseButtons.Right );
             if ( left || right )
             {
+                if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
+                {
+                    var delta = GetMouseLocationDelta(e.Location);
+                    var offset = mCamera.Translation - lookAt;
+                    float distance = Math.Max(offset.Length, 1f);
+                    if (right)
+                    {
+                        var forward = OpenTK.Vector3.Normalize(lookAt - mCamera.Translation);
+                        var rightVector = OpenTK.Vector3.Cross(forward, OpenTK.Vector3.UnitY);
+                        if (rightVector.LengthSquared < 0.000001f) rightVector = OpenTK.Vector3.UnitX;
+                        var rightAxis = OpenTK.Vector3.Normalize(rightVector);
+                        var upAxis = OpenTK.Vector3.Normalize(OpenTK.Vector3.Cross(rightAxis, forward));
+                        var pan = (-rightAxis * delta.X + upAxis * delta.Y) * (distance * 0.0015f * mSceneCameraMoveSpeed);
+                        mCamera.Translation += pan;
+                        mCamera.LookAtTarget = lookAt + pan;
+                    }
+                    else
+                    {
+                        var yaw = OpenTK.Quaternion.FromAxisAngle(OpenTK.Vector3.UnitY, -delta.X * 0.005f);
+                        offset = OpenTK.Vector3.Transform(offset, yaw);
+                        var rightVector = OpenTK.Vector3.Cross(OpenTK.Vector3.Normalize(-offset), OpenTK.Vector3.UnitY);
+                        if (rightVector.LengthSquared < 0.000001f) rightVector = OpenTK.Vector3.UnitX;
+                        var rightAxis = OpenTK.Vector3.Normalize(rightVector);
+                        var pitch = OpenTK.Quaternion.FromAxisAngle(rightAxis, -delta.Y * 0.005f);
+                        var pitched = OpenTK.Vector3.Transform(offset, pitch);
+                        if (Math.Abs(OpenTK.Vector3.Normalize(-pitched).Y) < 0.995f) offset = pitched;
+                        mCamera.Translation = lookAt + offset;
+                    }
+                    UpdateSceneCameraNearPlane();
+                    Invalidate();
+                    SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+                    mLastMouseLocation = e.Location;
+                    return;
+                }
+
                 float multiplier = CalculateMultiplier();
 
                 var locationDelta = GetMouseLocationDelta( e.Location );
@@ -933,6 +1178,19 @@ namespace GFDStudio.GUI.Controls
             if ( !mIsModelLoaded )
                 return;
 
+            if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
+            {
+                var offset = mCamera.Translation - lookAt;
+                float factor = MathF.Pow(0.75f, e.Delta / 120f);
+                var direction = offset.Length < 0.0001f ? OpenTK.Vector3.UnitZ : OpenTK.Vector3.Normalize(offset);
+                float distance = Math.Clamp(offset.Length * factor, 0.0001f, 10000000f);
+                mCamera.Translation = lookAt + direction * distance;
+                UpdateSceneCameraNearPlane();
+                Invalidate();
+                SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
             float multiplier = CalculateMultiplier( 0.25f );
 
             var translation = mCamera.ModelTranslation;
@@ -944,7 +1202,44 @@ namespace GFDStudio.GUI.Controls
 
         protected override void OnKeyDown( KeyEventArgs e )
         {
-            if ( e.KeyCode == Keys.Space )
+            if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
+            {
+                if (e.KeyCode == Keys.Space)
+                    FrameScene();
+                else
+                {
+                    var forward = OpenTK.Vector3.Normalize(lookAt - mCamera.Translation);
+                    var rightVector = OpenTK.Vector3.Cross(forward, OpenTK.Vector3.UnitY);
+                    if (rightVector.LengthSquared < 0.000001f) rightVector = OpenTK.Vector3.UnitX;
+                    var right = OpenTK.Vector3.Normalize(rightVector);
+                    float distance = (mCamera.Translation - lookAt).Length;
+                    float amount = Math.Max(0.1f, distance * 0.1f) * mSceneCameraMoveSpeed;
+                    OpenTK.Vector3 move = e.KeyCode switch
+                    {
+                        Keys.W or Keys.Up => forward * amount,
+                        Keys.S or Keys.Down => -forward * amount,
+                        Keys.A or Keys.Left => -right * amount,
+                        Keys.D or Keys.Right => right * amount,
+                        Keys.Q => OpenTK.Vector3.UnitY * amount,
+                        Keys.E => -OpenTK.Vector3.UnitY * amount,
+                        _ => OpenTK.Vector3.Zero
+                    };
+                    if (move != OpenTK.Vector3.Zero)
+                    {
+                        if (e.KeyCode is Keys.W or Keys.Up or Keys.S or Keys.Down)
+                        {
+                            float newDistance = Math.Clamp(distance - (e.KeyCode is Keys.W or Keys.Up ? amount : -amount), 0.0001f, 10000000f);
+                            mCamera.Translation = lookAt + forward * newDistance;
+                        }
+                        else { mCamera.Translation += move; mCamera.LookAtTarget = lookAt + move; }
+                        UpdateSceneCameraNearPlane();
+                        SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                }
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if ( e.KeyCode == Keys.Space )
             {
                 mCamera.ModelTranslation = Vector3.Zero;
                 mCamera.ModelRotation = Vector3.Zero;

@@ -48,6 +48,8 @@ namespace GFDStudio.GUI.Forms
         }
 
         public string LastOpenedFilePath { get; private set; }
+        private MetroSet_UI.Child.MetroSetSetTabPage mVelvetRoomTab;
+        private VelvetRoomEditorControl mVelvetRoomEditor;
 
         //
         // Initialization
@@ -58,6 +60,7 @@ namespace GFDStudio.GUI.Forms
             InitializeState();
             InitializeEvents();
             InitializeGlbExportMenu();
+            InitializeVelvetRoomEditor();
 
             settings = settings.LoadJson();
             Theme.Apply( this );
@@ -103,6 +106,44 @@ namespace GFDStudio.GUI.Forms
             ModelViewControl.Instance.AnimationTimeChanged += HandleModelAnimationTimeChanged;
             mAnimationTrackBar.ValueChanged += HandleTrackbarValueChanged;
             mAnimationPlaybackButton.Click += HandleAnimationPlaybackButtonClick;
+            tabControl1.SelectedIndexChanged += HandleMainTabChanged;
+        }
+
+        private void InitializeVelvetRoomEditor()
+        {
+            mVelvetRoomTab = new MetroSet_UI.Child.MetroSetSetTabPage { Text = "Velvet Room" };
+            mVelvetRoomEditor = new VelvetRoomEditorControl();
+            mVelvetRoomTab.Controls.Add(mVelvetRoomEditor);
+            tabControl1.Controls.Add(mVelvetRoomTab);
+            mVelvetRoomEditor.PreviewChanged += (_, _) => ShowVelvetRoomPreview(mVelvetRoomEditor.GetPreviewItems());
+        }
+
+        private void HandleMainTabChanged(object sender, EventArgs e)
+        {
+            if (mVelvetRoomTab == null) return;
+            if (tabControl1.SelectedTab == mVelvetRoomTab)
+            {
+                mVelvetRoomEditor.ActivatePreview();
+                return;
+            }
+
+            ModelViewControl.Instance.ClearScene();
+            UpdateSelection();
+        }
+
+        private void ShowVelvetRoomPreview(IReadOnlyList<ScenePreviewItem> items)
+        {
+            if (tabControl1.SelectedTab != mVelvetRoomTab)
+            {
+                AppDiagnostics.Write("VIEWPORT", "Skipped scene refresh because the Velvet Room tab is not selected.");
+                return;
+            }
+            AppDiagnostics.SetStage($"Hosting Velvet Room viewport with {items?.Count ?? 0} objects");
+            ClearContentPanel();
+            mContentPanel.Controls.Add(ModelViewControl.Instance);
+            ModelViewControl.Instance.SetSceneLighting(mVelvetRoomEditor.GetLightingSettings());
+            ModelViewControl.Instance.LoadScene(items);
+            AppDiagnostics.SetStage("Velvet Room scene attached; waiting for first OpenGL frame");
         }
 
         //

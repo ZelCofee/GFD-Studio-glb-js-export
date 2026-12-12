@@ -41,6 +41,10 @@ namespace GFDLibrary.Textures
                 case DDSPixelFormatFourCC.DXT1:
                     format = TexturePixelFormat.BC1;
                     break;
+                // DXT2 uses the same explicit-alpha block layout as DXT3,
+                // with premultiplied color channels. The engine texture
+                // formats store this as BC2, so it can share the BC2 path.
+                case DDSPixelFormatFourCC.DXT2:
                 case DDSPixelFormatFourCC.DXT3:
                     format = TexturePixelFormat.BC2;
                     break;

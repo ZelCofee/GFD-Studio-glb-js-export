@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gfd-studio.local/schemas/velvet-room-scene-v1.schema.json",
+  "title": "GFD Velvet Room Scene",
+  "description": "Scene interchange document for GFD Studio and Persona Navigator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version", "name", "units", "assets", "objects", "camera", "lights"],
+  "properties": {
+    "format": { "const": "gfd-velvet-scene" },
+    "version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "units": { "const": "gfd" },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "uri": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.glb$" },
+          "dataUrl": { "type": "string", "pattern": "^data:model/gltf-binary;base64," },
+          "builtin": { "const": "velvet-room" }
+        },
+        "oneOf": [
+          { "required": ["uri"] },
+          { "required": ["dataUrl"] },
+          { "required": ["builtin"] }
+        ]
+      }
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "name", "asset", "position", "rotation", "scale"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "type": "string" },
+          "asset": { "$ref": "#/$defs/id" },
+          "position": { "$ref": "#/$defs/vector3" },
+          "rotation": { "$ref": "#/$defs/vector3" },
+          "scale": { "$ref": "#/$defs/vector3" },
+          "visible": { "type": "boolean", "default": true },
+          "animation": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object", "additionalProperties": false,
+                "required": ["clip"],
+                "properties": {
+                  "clip": { "type": "string", "minLength": 1 },
+                  "loop": { "type": "boolean", "default": true }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "camera": {
+      "type": "object", "additionalProperties": false,
+      "required": ["type", "position", "target", "fov", "near", "far"],
+      "properties": {
+        "type": { "const": "perspective" },
+        "position": { "$ref": "#/$defs/vector3" },
+        "target": { "$ref": "#/$defs/vector3" },
+        "fov": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
+        "near": { "type": "number", "exclusiveMinimum": 0 },
+        "far": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "lights": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "type", "color", "intensity"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "type": { "enum": ["ambient", "hemisphere", "directional", "point", "spot"] },
+          "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+          "groundColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+          "intensity": { "type": "number", "minimum": 0 },
+          "position": { "$ref": "#/$defs/vector3" },
+          "target": { "$ref": "#/$defs/vector3" },
+          "distance": { "type": "number", "minimum": 0 },
+          "decay": { "type": "number", "minimum": 0 },
+          "angle": { "type": "number", "minimum": 0, "maximum": 1.5707963267948966 },
+          "penumbra": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "allOf": [
+          { "if": { "properties": { "type": { "const": "hemisphere" } } }, "then": { "required": ["groundColor"] } },
+          { "if": { "properties": { "type": { "enum": ["directional", "point", "spot"] } } }, "then": { "required": ["position"] } },
+          { "if": { "properties": { "type": { "const": "spot" } }, "then": { "required": ["angle"] } }
+        ]
+      }
+    },
+    "background": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+    "vector3": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": { "type": "number" }
+    }
+  }
+}

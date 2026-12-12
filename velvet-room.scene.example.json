@@ -1,0 +1,41 @@
+{
+  "format": "gfd-velvet-scene",
+  "version": 1,
+  "name": "Velvet Room",
+  "units": "gfd",
+  "assets": [
+    { "id": "main-room", "uri": "assets/velvet_room.glb" }
+  ],
+  "objects": [
+    {
+      "id": "room",
+      "name": "Room",
+      "asset": "main-room",
+      "position": [0, 0, 0],
+      "rotation": [0, 0, 0],
+      "scale": [1, 1, 1],
+      "visible": true,
+      "animation": null
+    }
+  ],
+  "camera": {
+    "type": "perspective",
+    "position": [0, 2, 8],
+    "target": [0, 1, 0],
+    "fov": 45,
+    "near": 0.1,
+    "far": 1000
+  },
+  "lights": [
+    { "id": "ambient", "type": "ambient", "color": "#dbe6ff", "intensity": 0.8 },
+    {
+      "id": "key",
+      "type": "directional",
+      "color": "#ffffff",
+      "intensity": 1,
+      "position": [4, 8, 5],
+      "target": [0, 0, 0]
+    }
+  ],
+  "background": "#101020"
+}

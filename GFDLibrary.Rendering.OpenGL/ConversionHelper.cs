@@ -11,5 +11,6 @@ namespace GFDLibrary.Rendering.OpenGL
 
         public static unsafe System.Numerics.Quaternion ToNumerics( this Quaternion value ) => *( System.Numerics.Quaternion* )&value;
         public static unsafe System.Numerics.Vector3 ToNumerics( this Vector3 value ) => *( System.Numerics.Vector3* )&value;
+        public static unsafe System.Numerics.Matrix4x4 ToNumerics( this Matrix4 value ) => *( System.Numerics.Matrix4x4* )&value;
     }
 }

@@ -117,11 +117,15 @@ namespace GFDLibrary.Rendering.OpenGL
 
         public void Draw( DrawContext context )
         {
+            var modelTransform = context.ModelTransform.ToOpenTK();
             if ( Animation != null )
                 AnimateNodes( context.AnimationTime );
             context.ShaderRegistry.mDefaultShader.Use();
             context.ShaderRegistry.mDefaultShader.SetUniform( "uView", context.Camera.View );
             context.ShaderRegistry.mDefaultShader.SetUniform( "uProjection", context.Camera.Projection );
+            context.ShaderRegistry.mDefaultShader.SetUniform("uSceneAmbientColor", context.SceneAmbientColor.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uSceneDiffuseColor", context.SceneDiffuseColor.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uSceneLightDirection", context.SceneLightDirection.ToOpenTK());
 
             HashSet<ResourceType> shaderProgramsInUse = new();
 
@@ -149,11 +153,11 @@ namespace GFDLibrary.Rendering.OpenGL
                     {
                         if ( glMesh.Mesh != null )
                             targetShader.SetUniform( "uIsSelected", ShouldMeshShowAsSelected(context, glMesh ) );
-                        glMesh.Draw( glNode.WorldTransform.ToOpenTK(), targetShader );
+                        glMesh.Draw( glNode.WorldTransform.ToOpenTK() * modelTransform, targetShader );
                     }
                     else // If transparent
                     {
-                        transparentMeshes.Add( Tuple.Create( glMesh, glNode.WorldTransform.ToOpenTK(), targetShader ) );
+                        transparentMeshes.Add( Tuple.Create( glMesh, glNode.WorldTransform.ToOpenTK() * modelTransform, targetShader ) );
                     }
                 }
             }
@@ -361,5 +365,9 @@ namespace GFDLibrary.Rendering.OpenGL
         public double AnimationTime { get; init; }
         public Mesh SelectedMesh { get; init; }
         public Material SelectedMaterial { get; init; }
+        public System.Numerics.Matrix4x4 ModelTransform { get; init; } = System.Numerics.Matrix4x4.Identity;
+        public Vector3 SceneAmbientColor { get; init; } = new Vector3(0.8f);
+        public Vector3 SceneDiffuseColor { get; init; } = Vector3.One;
+        public Vector3 SceneLightDirection { get; init; } = Vector3.Normalize(new Vector3(1, 1, 1));
     }
 }

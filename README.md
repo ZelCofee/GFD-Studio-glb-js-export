@@ -9,11 +9,12 @@ Latest debug/release builds can be found here: https://ci.appveyor.com/project/t
 - Export, replace and edit **Materials** and their maps & properties
 - Export and import models using assimp (automatic conversion to and from DAE/FBX)
 ## Requirements
-- .NET Framework 6 runtime installed
+- .NET 8 SDK/runtime installed
+- Visual Studio 2022 17.8 or newer, with the .NET desktop and C++/CLI workloads. The FBX SDK C++/CLI project needs the compiler support added in 17.8 for .NET 7+ numeric interfaces.
 - A videocard that supports at least OpenGL 3.3 to use the model viewer.
 (This is required for compiling shaders)
 ## Building
-- Install FBX SDK 2020.3.7 to the standard path (C:\Program Files\Autodesk\FBX\FBX SDK\2020.3.7)
+- Install FBX SDK 2020.3.12 to the standard path (C:\Program Files\Autodesk\FBX\FBX SDK\2020.3.12)
 - Clone with `git clone https://github.com/tge-was-taken/GFD-Studio`
 - Navigate to the repo, and clone submodules with `git submodule update --init --recursive`
 - Open the solution in Visual Studio. You may get pop-ups prompting you to update the submodules' target frameworks. Click update.
