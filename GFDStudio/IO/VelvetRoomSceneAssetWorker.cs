@@ -10,11 +10,6 @@ namespace GFDStudio.IO
     /// <summary>Imports one GLB in a short-lived process so native Assimp failures cannot close the editor.</summary>
     internal static class VelvetRoomSceneAssetWorker
     {
-        private sealed class AnimationNameMap
-        {
-            public string[] Names { get; set; } = Array.Empty<string>();
-        }
-
         [DllImport("kernel32.dll")]
         private static extern uint SetErrorMode(uint mode);
 
@@ -28,6 +23,12 @@ namespace GFDStudio.IO
                 var imported = ModelConverterUtility.ConvertAssimpModelForScene(modelPath);
                 var pack = imported.ModelPack;
                 if (pack?.Model == null) throw new InvalidDataException("Assimp conversion did not produce a model.");
+                var importedNodes = pack.Model.Nodes.ToArray();
+                int importedMeshes = importedNodes.Sum(node => node.Attachments?.Count(attachment => attachment.Type == GFDLibrary.Models.NodeAttachmentType.Mesh) ?? 0);
+                int importedVertices = importedNodes
+                    .SelectMany(node => node.Meshes)
+                    .Sum(mesh => mesh.Vertices?.Length ?? 0);
+                AppDiagnostics.Write("SCENE WORKER", $"Converted model structure: nodes={importedNodes.Length}, meshAttachments={importedMeshes}, vertices={importedVertices}.");
 
                 AppDiagnostics.SetStage($"Converting animation clips for '{modelPath}' in isolated process");
                 var animations = GFDLibrary.Conversion.AssimpNet.AssimpNetAnimationConverter.ConvertAllFromAssimpScene(
@@ -41,8 +42,11 @@ namespace GFDStudio.IO
 
                 AppDiagnostics.SetStage($"Writing temporary native model pack for '{modelPath}'");
                 pack.Save(outputModelPath);
+                var reloaded = GFDLibrary.Resource.Load<GFDLibrary.ModelPack>(outputModelPath);
+                int savedMeshes = reloaded.Model?.Nodes.Sum(node => node.Attachments?.Count(attachment => attachment.Type == GFDLibrary.Models.NodeAttachmentType.Mesh) ?? 0) ?? 0;
+                AppDiagnostics.Write("SCENE WORKER", $"Saved model structure: nodes={reloaded.Model?.Nodes.Count() ?? 0}, meshAttachments={savedMeshes}.");
                 File.WriteAllText(animationMapPath, JsonSerializer.Serialize(
-                    new AnimationNameMap { Names = animations.Select(x => x.Name).ToArray() },
+                    animations.Select(x => x.Name).ToArray(),
                     new JsonSerializerOptions { WriteIndented = true }));
                 AppDiagnostics.Write("SCENE WORKER", $"Imported {animations.Count} clips and wrote the native pack for '{modelPath}'.");
                 return 0;

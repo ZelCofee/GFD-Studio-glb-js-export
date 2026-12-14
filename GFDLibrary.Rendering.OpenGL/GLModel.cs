@@ -126,6 +126,27 @@ namespace GFDLibrary.Rendering.OpenGL
             context.ShaderRegistry.mDefaultShader.SetUniform("uSceneAmbientColor", context.SceneAmbientColor.ToOpenTK());
             context.ShaderRegistry.mDefaultShader.SetUniform("uSceneDiffuseColor", context.SceneDiffuseColor.ToOpenTK());
             context.ShaderRegistry.mDefaultShader.SetUniform("uSceneLightDirection", context.SceneLightDirection.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFogEnabled", context.EnvironmentFogEnabled);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFogStart", context.EnvironmentFogStart);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFogEnd", context.EnvironmentFogEnd);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFogColor", context.EnvironmentFogColor.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFogOpacity", context.EnvironmentFogOpacity);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFloorFogEnabled", context.EnvironmentFloorFogEnabled);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFloorFogStart", context.EnvironmentFloorFogStart);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFloorFogEnd", context.EnvironmentFloorFogEnd);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFloorFogColor", context.EnvironmentFloorFogColor.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uEnvFloorFogStrength", context.EnvironmentFloorFogStrength);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogEnabled", context.CustomCornerFogEnabled);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogCenter", context.CustomCornerFogCenter.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogRadius", context.CustomCornerFogRadius);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogSpread", context.CustomCornerFogSpread);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogHeight", context.CustomCornerFogHeight);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogDensity", context.CustomCornerFogDensity);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogColor", context.CustomCornerFogColor.ToOpenTK());
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogVolume", context.CustomCornerFogVolume);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogMotionEnabled", context.CustomCornerFogMotionEnabled);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogMotionSpeed", context.CustomCornerFogMotionSpeed);
+            context.ShaderRegistry.mDefaultShader.SetUniform("uCustomCornerFogTime", context.CustomCornerFogTime);
 
             HashSet<ResourceType> shaderProgramsInUse = new();
 
@@ -369,5 +390,26 @@ namespace GFDLibrary.Rendering.OpenGL
         public Vector3 SceneAmbientColor { get; init; } = new Vector3(0.8f);
         public Vector3 SceneDiffuseColor { get; init; } = Vector3.One;
         public Vector3 SceneLightDirection { get; init; } = Vector3.Normalize(new Vector3(1, 1, 1));
+        public bool EnvironmentFogEnabled { get; init; }
+        public float EnvironmentFogStart { get; init; }
+        public float EnvironmentFogEnd { get; init; }
+        public System.Numerics.Vector4 EnvironmentFogColor { get; init; }
+        public float EnvironmentFogOpacity { get; init; }
+        public bool EnvironmentFloorFogEnabled { get; init; }
+        public float EnvironmentFloorFogStart { get; init; }
+        public float EnvironmentFloorFogEnd { get; init; }
+        public System.Numerics.Vector4 EnvironmentFloorFogColor { get; init; }
+        public float EnvironmentFloorFogStrength { get; init; } = 1f;
+        public bool CustomCornerFogEnabled { get; init; }
+        public Vector3 CustomCornerFogCenter { get; init; }
+        public float CustomCornerFogRadius { get; init; }
+        public float CustomCornerFogSpread { get; init; }
+        public float CustomCornerFogHeight { get; init; }
+        public float CustomCornerFogDensity { get; init; }
+        public System.Numerics.Vector4 CustomCornerFogColor { get; init; }
+        public float CustomCornerFogVolume { get; init; }
+        public bool CustomCornerFogMotionEnabled { get; init; }
+        public float CustomCornerFogMotionSpeed { get; init; }
+        public float CustomCornerFogTime { get; init; }
     }
 }

@@ -600,7 +600,8 @@ namespace GFDLibrary.Conversion.AssimpNet
 
                 var channelOptions = meshOptions.TexCoordChannelMap[channel];
                 Vector2[] texCoords;
-                if ( aiMesh.HasTextureCoords( channelOptions.SourceChannel ) )
+                    if ( channelOptions.SourceChannel >= 0 && channelOptions.SourceChannel < aiMesh.TextureCoordinateChannelCount &&
+                         aiMesh.HasTextureCoords( channelOptions.SourceChannel ) )
                 {
                     texCoords = aiMesh.TextureCoordinateChannels[channelOptions.SourceChannel]
                                           .Select( x => new Vector2( x.X, x.Y ) )
@@ -643,7 +644,8 @@ namespace GFDLibrary.Conversion.AssimpNet
                     var channelOptions = meshOptions.ColorChannelMap[i];
                     Graphics.Color[] colorChannel = null;
 
-                    if ( aiMesh.HasVertexColors( channelOptions.SourceChannel ) )
+                    if ( channelOptions.SourceChannel >= 0 && channelOptions.SourceChannel < aiMesh.VertexColorChannelCount &&
+                         aiMesh.HasVertexColors( channelOptions.SourceChannel ) )
                     {
                         colorChannel = aiMesh.VertexColorChannels[channelOptions.SourceChannel]
                                              .Select( x => SwizzleColor( x, channelOptions.Swizzle ) )
@@ -703,7 +705,7 @@ namespace GFDLibrary.Conversion.AssimpNet
                     geometry.VertexWeights[i].Weights = new float[weightCount];
                 }
 
-                var vertexWeightCounts = new int[geometry.VertexCount];
+                var perVertexInfluences = new List<(int BoneIndex, float Weight)>[geometry.VertexCount];
 
                 for ( var i = 0; i < aiMesh.Bones.Count; i++ )
                 {
@@ -753,10 +755,34 @@ namespace GFDLibrary.Conversion.AssimpNet
 
                     foreach ( var aiVertexWeight in aiMeshBone.VertexWeights )
                     {
-                        int vertexWeightCount = vertexWeightCounts[aiVertexWeight.VertexID]++;
+                        if ( aiVertexWeight.VertexID < 0 || aiVertexWeight.VertexID >= geometry.VertexCount ||
+                             !float.IsFinite( aiVertexWeight.Weight ) || aiVertexWeight.Weight <= 0 )
+                            continue;
 
-                        geometry.VertexWeights[aiVertexWeight.VertexID].Indices[vertexWeightCount] = ( ushort )boneIndex;
-                        geometry.VertexWeights[aiVertexWeight.VertexID].Weights[vertexWeightCount] = aiVertexWeight.Weight;
+                        perVertexInfluences[aiVertexWeight.VertexID] ??= new List<(int BoneIndex, float Weight)>();
+                        perVertexInfluences[aiVertexWeight.VertexID].Add( ( boneIndex, aiVertexWeight.Weight ) );
+                    }
+                }
+
+                // GLTF permits repeated/overlapping influence entries after Assimp merges
+                // skin channels. The native format stores at most 4 or 8 weights per vertex;
+                // keep the strongest influences instead of indexing past that fixed array.
+                for ( int vertexIndex = 0; vertexIndex < perVertexInfluences.Length; vertexIndex++ )
+                {
+                    var influences = perVertexInfluences[vertexIndex];
+                    if ( influences == null || influences.Count == 0 )
+                    {
+                        geometry.VertexWeights[vertexIndex].Weights[0] = 1f;
+                        continue;
+                    }
+
+                    int influenceCount = Math.Min( weightCount, influences.Count );
+                    var strongest = influences.OrderByDescending( x => x.Weight ).Take( influenceCount ).ToArray();
+                    float totalWeight = strongest.Sum( x => x.Weight );
+                    for ( int i = 0; i < strongest.Length; i++ )
+                    {
+                        geometry.VertexWeights[vertexIndex].Indices[i] = checked( ( ushort )strongest[i].BoneIndex );
+                        geometry.VertexWeights[vertexIndex].Weights[i] = totalWeight > 0 ? strongest[i].Weight / totalWeight : 0;
                     }
                 }
             }

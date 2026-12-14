@@ -16,23 +16,38 @@ the result for Persona Navigator.
    all visible scene objects; its existing mouse controls orbit, pan, and zoom the view.
 5. Set the scene camera field of view and the ambient/key light values. The camera view
    is captured from the viewport when the scene is exported.
-6. Choose an output folder. The editor writes `scene.json` and one GLB per scene object
-   under `assets/`.
+6. Choose an output folder. The editor writes `velvet/scene.js` plus one base64 JavaScript
+   module per asset under `velvet/`, and GLB/GMD sidecars under `assets/`. Keep the whole
+   `velvet/` directory from one export together; the scene now records each GLB checksum
+   and rejects stale modules from a different export.
 
-The editor can reopen its own `scene.json` and reload model and animation data from the
-GLBs. Reopening an FBX in the editor still starts from the original source file, while a
-reopened GLB is converted back through Assimp.
+The editor opens its own `velvet/scene.js` from the native GMD sidecars. It also accepts
+the previous `scene.json` format and JavaScript bundles that contain `scene.js` and
+`asset-*.js` base64 modules. When a native sidecar is unavailable, embedded GLB modules
+are restored temporarily and imported. If a GLB converts without renderable meshes, the
+editor asks for the original FBX/GMD/GFS instead of silently opening an empty object.
+
+When the object is named `VelvetRoom_Dungeon`, the editor omits the distant outer
+cylinders and straight stair meshes from its working copy to keep framing focused on the
+central room. The imported FBX on disk is never changed; reimport it to restore those parts.
+Viewport dimensions are refreshed on resize and DPI changes, including when a scene is
+loaded before the first model is attached.
 
 ## Interchange format
 
-`scene.json` uses the `gfd-velvet-scene` version 1 format. It stores relative GLB asset
-paths, object transforms, a perspective camera, and ambient plus directional light
-settings. Rotations are exported in radians, with `+Y` up. See
+`velvet/scene.js` assigns a `gfd-velvet-scene` version 2 document to
+`window.VELVET_SCENE`; each adjacent `asset-*.js` module assigns its base64 GLB to
+`VELVET_DATA`. The scene stores relative GLB asset paths, object transforms, a perspective
+camera (including the captured viewport aspect and dimensions), and ambient plus
+directional light settings. Velvet Room GLBs preserve native texture resolution and use
+lossless PNG encoding. Rotations are exported in radians, with `+Y` up. The editor still
+opens v1 scenes. See
 [`VELVET_ROOM_SCENE_FORMAT.md`](VELVET_ROOM_SCENE_FORMAT.md) and
 [`scene.schema.json`](scene.schema.json).
 
-Copy the whole exported folder into Persona Navigator's asset area to keep the relative
-GLB paths valid. The app can then load the scene document and referenced assets.
+Copy the whole exported folder into Persona Navigator's asset area; the JS scene and its
+asset modules are ready to load without a JSON-to-JS conversion step. The GLB/GMD files
+remain alongside them for editing and round-tripping in GFD Studio.
 
 ## Input format limits
 
@@ -41,5 +56,5 @@ GFD model formats. `.js` support is for the GFD Studio `window.PERSONAS` base64 
 and GLB data URLs. **XPS is not supported by this repository's import modules**, so an
 XPS file must first be converted to FBX or another supported format.
 
-The light controls are serialized to `scene.json` for the app renderer. GFD Studio's
+The light controls are serialized to the JS scene document for the app renderer. GFD Studio's
 existing game-material preview does not yet simulate this exported light rig in real time.

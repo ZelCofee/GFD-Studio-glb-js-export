@@ -1,6 +1,6 @@
 {
   "format": "gfd-velvet-scene",
-  "version": 1,
+  "version": 2,
   "name": "Velvet Room",
   "units": "gfd",
   "assets": [
@@ -24,7 +24,9 @@
     "target": [0, 1, 0],
     "fov": 45,
     "near": 0.1,
-    "far": 1000
+    "far": 1000,
+    "aspect": 1.7777778,
+    "viewport": { "width": 1920, "height": 1080 }
   },
   "lights": [
     { "id": "ambient", "type": "ambient", "color": "#dbe6ff", "intensity": 0.8 },

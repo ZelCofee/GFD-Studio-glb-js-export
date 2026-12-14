@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://gfd-studio.local/schemas/velvet-room-scene-v1.schema.json",
+  "$id": "https://gfd-studio.local/schemas/velvet-room-scene-v2.schema.json",
   "title": "GFD Velvet Room Scene",
   "description": "Scene interchange document for GFD Studio and Persona Navigator.",
   "type": "object",
@@ -8,7 +8,7 @@
   "required": ["format", "version", "name", "units", "assets", "objects", "camera", "lights"],
   "properties": {
     "format": { "const": "gfd-velvet-scene" },
-    "version": { "const": 1 },
+    "version": { "const": 2 },
     "name": { "type": "string", "minLength": 1 },
     "units": { "const": "gfd" },
     "assets": {
@@ -18,7 +18,9 @@
         "required": ["id"],
         "properties": {
           "id": { "$ref": "#/$defs/id" },
-          "uri": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.glb$" },
+          "uri": { "type": "string", "pattern": "^(?:assets/|\\.\\./assets/)[^/]+\\.glb$" },
+          "nativeUri": { "type": "string", "pattern": "^(?:assets/|\\.\\./assets/)[^/]+\\.(GMD|GFS)$" },
+          "sha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
           "dataUrl": { "type": "string", "pattern": "^data:model/gltf-binary;base64," },
           "builtin": { "const": "velvet-room" }
         },
@@ -50,7 +52,8 @@
                 "required": ["clip"],
                 "properties": {
                   "clip": { "type": "string", "minLength": 1 },
-                  "loop": { "type": "boolean", "default": true }
+                  "loop": { "type": "boolean", "default": true },
+                  "speed": { "type": "number", "minimum": 0 }
                 }
               }
             ]
@@ -60,14 +63,23 @@
     },
     "camera": {
       "type": "object", "additionalProperties": false,
-      "required": ["type", "position", "target", "fov", "near", "far"],
+      "required": ["type", "position", "target", "fov", "near", "far", "aspect", "viewport"],
       "properties": {
         "type": { "const": "perspective" },
         "position": { "$ref": "#/$defs/vector3" },
         "target": { "$ref": "#/$defs/vector3" },
         "fov": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
         "near": { "type": "number", "exclusiveMinimum": 0 },
-        "far": { "type": "number", "exclusiveMinimum": 0 }
+        "far": { "type": "number", "exclusiveMinimum": 0 },
+        "aspect": { "type": "number", "exclusiveMinimum": 0 },
+        "viewport": {
+          "type": "object", "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "integer", "minimum": 0 },
+            "height": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "lights": {
@@ -78,21 +90,61 @@
         "properties": {
           "id": { "$ref": "#/$defs/id" },
           "type": { "enum": ["ambient", "hemisphere", "directional", "point", "spot"] },
+          "name": { "type": "string", "minLength": 1 },
+          "enabled": { "type": "boolean", "default": true },
           "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+          "colorLinear": { "$ref": "#/$defs/vector3" },
           "groundColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
           "intensity": { "type": "number", "minimum": 0 },
           "position": { "$ref": "#/$defs/vector3" },
           "target": { "$ref": "#/$defs/vector3" },
           "distance": { "type": "number", "minimum": 0 },
+          "range": { "type": "number", "minimum": 0 },
           "decay": { "type": "number", "minimum": 0 },
           "angle": { "type": "number", "minimum": 0, "maximum": 1.5707963267948966 },
-          "penumbra": { "type": "number", "minimum": 0, "maximum": 1 }
+          "spotAngle": { "type": "number", "minimum": 0, "maximum": 180 },
+          "penumbra": { "type": "number", "minimum": 0, "maximum": 1 },
+          "dynamic": { "type": "boolean", "default": false },
+          "pulseSpeed": { "type": "number", "minimum": 0 },
+          "pulseAmount": { "type": "number", "minimum": 0 }
         },
         "allOf": [
           { "if": { "properties": { "type": { "const": "hemisphere" } } }, "then": { "required": ["groundColor"] } },
           { "if": { "properties": { "type": { "enum": ["directional", "point", "spot"] } } }, "then": { "required": ["position"] } },
-          { "if": { "properties": { "type": { "const": "spot" } }, "then": { "required": ["angle"] } }
+          { "if": { "properties": { "type": { "const": "spot" } } }, "then": { "anyOf": [{ "required": ["spotAngle"] }, { "required": ["angle"] }] } }
         ]
+      }
+    },
+    "environment": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string" },
+        "hasCharacterLighting": { "type": "boolean" },
+        "characterAmbient": { "$ref": "#/$defs/vector3" },
+        "characterDiffuse": { "$ref": "#/$defs/vector3" },
+        "characterLightDirection": { "$ref": "#/$defs/vector3" },
+        "fogEnabled": { "type": "boolean" },
+        "ambientFogEnabled": { "type": "boolean" },
+        "fogStart": { "type": "number" }, "fogEnd": { "type": "number" },
+        "fogColor": { "$ref": "#/$defs/vector4" }, "fogOpacity": { "type": "number", "minimum": 0 },
+        "fogStrength": { "type": "number", "minimum": 0 },
+        "floorFogEnabled": { "type": "boolean" },
+        "floorFogStart": { "type": "number" }, "floorFogEnd": { "type": "number" },
+        "floorFogColor": { "$ref": "#/$defs/vector4" }, "floorFogStrength": { "type": "number", "minimum": 0 },
+        "customCornerFogEnabled": { "type": "boolean" },
+        "customCornerFogCenter": { "$ref": "#/$defs/vector3" },
+        "customCornerFogRadius": { "type": "number", "minimum": 0 },
+        "customCornerFogSpread": { "type": "number", "minimum": 0 },
+        "customCornerFogHeight": { "type": "number", "minimum": 0 },
+        "customCornerFogDensity": { "type": "number", "minimum": 0 },
+        "customCornerFogColor": { "$ref": "#/$defs/vector4" },
+        "customCornerFogVolume": { "type": "number", "minimum": 0, "maximum": 1 },
+        "customCornerFogMotionEnabled": { "type": "boolean" },
+        "customCornerFogMotionSpeed": { "type": "number", "minimum": 0, "maximum": 1 },
+        "applyEnvironmentClearColor": { "type": "boolean" },
+        "bloomEnabled": { "type": "boolean" }, "bloomAmount": { "type": "number", "minimum": 0 },
+        "colorCorrection": { "$ref": "#/$defs/vector3" }, "clearColor": { "$ref": "#/$defs/vector4" }
       }
     },
     "background": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
@@ -101,6 +153,10 @@
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
     "vector3": {
       "type": "array", "minItems": 3, "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "vector4": {
+      "type": "array", "minItems": 4, "maxItems": 4,
       "items": { "type": "number" }
     }
   }

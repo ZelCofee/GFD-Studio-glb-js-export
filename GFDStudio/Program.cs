@@ -28,7 +28,14 @@ namespace GFDStudio
         [STAThread]
         private static void Main( string[] args )
         {
+            if (args.Length == 4 && args[0] == "--velvet-room-import-worker")
+            {
+                Environment.ExitCode = VelvetRoomSceneAssetWorker.Run(args[1], args[2], args[3]);
+                return;
+            }
+
             AppDiagnostics.SetStage("Application startup");
+            AppDiagnostics.Write("STARTUP", $"Executable={Environment.ProcessPath}; BaseDirectory={AppContext.BaseDirectory}; Version={Version}.");
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) =>
             {

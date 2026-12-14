@@ -153,15 +153,31 @@ namespace GFDLibrary.Conversion
 
             // ---- skin
             var jointNodes = new List<int>();
+            var boneToJointIndex = Array.Empty<int>();
             int skinIndex = -1;
             var skins = new List<object>();
             if ( model.Bones != null && model.Bones.Count > 0 )
             {
-                var ibm = new float[model.Bones.Count * 16];
+                boneToJointIndex = new int[model.Bones.Count];
+                var jointIndexByNode = new Dictionary<int, int>();
+                var ibm = new List<float>( model.Bones.Count * 16 );
                 for ( int b = 0; b < model.Bones.Count; b++ )
                 {
-                    var boneNode = gfdNodes[model.Bones[b].NodeIndex];
-                    jointNodes.Add( model.Bones[b].NodeIndex );
+                    int boneNodeIndex = model.Bones[b].NodeIndex;
+                    if ( jointIndexByNode.TryGetValue( boneNodeIndex, out int existingJointIndex ) )
+                    {
+                        // GFD palettes can repeat a node when separate meshes have
+                        // different inverse-bind entries. glTF skin.joints must be
+                        // unique, so map every source palette entry to one node joint.
+                        boneToJointIndex[b] = existingJointIndex;
+                        continue;
+                    }
+
+                    var boneNode = gfdNodes[boneNodeIndex];
+                    int jointIndex = jointNodes.Count;
+                    jointIndexByNode.Add( boneNodeIndex, jointIndex );
+                    boneToJointIndex[b] = jointIndex;
+                    jointNodes.Add( boneNodeIndex );
 
                     // Os vértices são exportados já na pose de repouso do arquivo,
                     // então a inversa do bind é simplesmente a inversa do mundo do osso.
@@ -179,10 +195,10 @@ namespace GFDLibrary.Conversion
                         inv.M31, inv.M32, inv.M33, inv.M34,
                         inv.M41, inv.M42, inv.M43, inv.M44,
                     };
-                    for ( int k = 0; k < 16; k++ ) ibm[b * 16 + k] = Fin( m[k] );
+                    for ( int k = 0; k < 16; k++ ) ibm.Add( Fin( m[k] ) );
                 }
 
-                int ibmAccessor = AddAccessor( FloatBytes( ibm ), 5126, model.Bones.Count, "MAT4", null );
+                int ibmAccessor = AddAccessor( FloatBytes( ibm.ToArray() ), 5126, jointNodes.Count, "MAT4", null );
                 skins.Add( new Dictionary<string, object>
                 {
                     { "joints", jointNodes.ToArray() },
@@ -237,7 +253,7 @@ namespace GFDLibrary.Conversion
                     }
 
                     bool skinned = skinIndex >= 0 && mesh.VertexWeights != null && mesh.VertexWeights.Length == mesh.VertexCount;
-                    var primitive = BuildPrimitive( model, gfdNodes, node, mesh, skinned, matIdx );
+                    var primitive = BuildPrimitive( model, gfdNodes, node, mesh, skinned, matIdx, boneToJointIndex );
                     gltfMeshes.Add( new Dictionary<string, object>
                     {
                         { "name", ( node.Name ?? "node" ) + "_" + meshNo },
@@ -246,12 +262,18 @@ namespace GFDLibrary.Conversion
 
                     var meshNode = new Dictionary<string, object>
                     {
-                        { "name", ( node.Name ?? "node" ) + "_mesh" + meshNo },
+                        { "name", skinned
+                            ? ModelConversionHelpers.GetMeshExportName( node.Name ?? "node", meshNo )
+                            : ( node.Name ?? "node" ) + "_mesh" + meshNo },
                         { "mesh", gltfMeshes.Count - 1 },
                     };
                     if ( skinned ) meshNode["skin"] = skinIndex;
                     gltfNodes.Add( meshNode );
-                    childLists[n].Add( gltfNodes.Count - 1 );
+                    // Skinned vertices above are baked into model/world space. Keep
+                    // their glTF attachment nodes at the model root, as expected by
+                    // the Assimp GFD importer, so the skeleton transform is not applied
+                    // a second time and the importer can map the mesh back to its node.
+                    childLists[skinned ? nodeIndex[model.RootNode] : n].Add( gltfNodes.Count - 1 );
                     childLists.Add( new List<int>() );
                     meshNo++;
                     mReport.MeshCount++;
@@ -303,7 +325,7 @@ namespace GFDLibrary.Conversion
 
         // ---------------------------------------------------------------- geometria
 
-        private Dictionary<string, object> BuildPrimitive( Model model, List<Node> gfdNodes, Node node, Mesh mesh, bool skinned, int materialIndex )
+        private Dictionary<string, object> BuildPrimitive( Model model, List<Node> gfdNodes, Node node, Mesh mesh, bool skinned, int materialIndex, int[] boneToJointIndex )
         {
             var bones = model.Bones ?? new List<Bone>();
             var transformed = skinned
@@ -344,10 +366,15 @@ namespace GFDLibrary.Conversion
                 attrs["NORMAL"] = AddAccessor( FloatBytes( nrm ), 5126, count, "VEC3", 34962 );
             }
 
-            for ( int ch = 0; ch < 2; ch++ )
+            for ( int ch = 0; ch < mesh.TexCoordChannels.Length; ch++ )
             {
                 var uv = mesh.TexCoordChannels[ch];
-                if ( uv == null || uv.Length != count ) continue;
+                if ( uv == null || uv.Length == 0 ) continue;
+                if ( uv.Length != count )
+                {
+                    mReport.Warnings.Add( $"A malha '{node.Name}' tem {uv.Length} UVs no canal {ch}, mas {count} vértices; o canal foi ignorado." );
+                    continue;
+                }
                 var f = new float[count * 2];
                 for ( int i = 0; i < count; i++ )
                 {
@@ -355,6 +382,27 @@ namespace GFDLibrary.Conversion
                     f[i * 2 + 1] = Fin( mOptions.FlipV ? 1f - uv[i].Y : uv[i].Y );
                 }
                 attrs["TEXCOORD_" + ch] = AddAccessor( FloatBytes( f ), 5126, count, "VEC2", 34962 );
+            }
+
+            for ( int ch = 0; ch < mesh.ColorChannels.Length; ch++ )
+            {
+                var colors = mesh.ColorChannels[ch];
+                if ( colors == null || colors.Length == 0 ) continue;
+                if ( colors.Length != count )
+                {
+                    mReport.Warnings.Add( $"A malha '{node.Name}' tem {colors.Length} cores no canal {ch}, mas {count} vértices; o canal foi ignorado." );
+                    continue;
+                }
+
+                var rgba = new float[count * 4];
+                for ( int i = 0; i < count; i++ )
+                {
+                    rgba[i * 4] = colors[i].R / 255f;
+                    rgba[i * 4 + 1] = colors[i].G / 255f;
+                    rgba[i * 4 + 2] = colors[i].B / 255f;
+                    rgba[i * 4 + 3] = colors[i].A / 255f;
+                }
+                attrs["COLOR_" + ch] = AddAccessor( FloatBytes( rgba ), 5126, count, "VEC4", 34962 );
             }
 
             if ( skinned )
@@ -369,7 +417,10 @@ namespace GFDLibrary.Conversion
                     for ( int j = 0; j < n; j++ )
                     {
                         if ( vw.Weights[j] <= 0 ) continue;
-                        joints[i * 4 + j] = vw.Indices[j];
+                        int boneIndex = vw.Indices[j];
+                        if ( boneIndex >= boneToJointIndex.Length )
+                            throw new InvalidDataException( $"A malha '{node.Name}' referencia o osso {boneIndex}, mas a paleta tem apenas {boneToJointIndex.Length} entradas." );
+                        joints[i * 4 + j] = ( ushort )boneToJointIndex[boneIndex];
                         weights[i * 4 + j] = vw.Weights[j];
                         sum += vw.Weights[j];
                     }
@@ -426,32 +477,58 @@ namespace GFDLibrary.Conversion
         {
             var d = new Dictionary<string, object>();
             d["name"] = material.Name;
-            d["doubleSided"] = true;
+            d["doubleSided"] = material.DisableBackfaceCulling != 0;
 
             bool opaque = material.DrawMethod == MaterialDrawMethod.Opaque;
-            d["alphaMode"] = opaque ? "OPAQUE" : "BLEND";
+            bool alphaMask = opaque && material.Flags.HasFlag( MaterialFlags.AlphaTest ) && material.DiffuseMap != null;
+            bool alphaBlend = !opaque;
+            bool needsAlpha = alphaMask || alphaBlend;
+            d["alphaMode"] = alphaMask ? "MASK" : alphaBlend ? "BLEND" : "OPAQUE";
+            if ( alphaMask )
+                d["alphaCutoff"] = Math.Clamp( ( float )material.AlphaClip / 256f, 0f, 1f );
 
             var pbr = new Dictionary<string, object>();
             pbr["metallicFactor"] = 0f;
-            pbr["roughnessFactor"] = 1f;
+            var legacy = material.LegacyParameters;
+            var baseColor = legacy != null && material.Flags.HasFlag( MaterialFlags.HasDiffuseColor )
+                ? legacy.DiffuseColor
+                : new Vector4( 1f, 1f, 1f, 1f );
+            var ambientColor = legacy != null && material.Flags.HasFlag( MaterialFlags.HasAmbientColor )
+                ? legacy.AmbientColor
+                : Vector4.One;
+            var emissiveColor = legacy != null && material.Flags.HasFlag( MaterialFlags.HasEmissiveColor )
+                ? legacy.EmissiveColor
+                : Vector4.Zero;
+            var specularColor = legacy != null && material.Flags.HasFlag( MaterialFlags.HasSpecularColor )
+                ? legacy.SpecularColor
+                : Vector4.Zero;
+            float specularPower = Math.Max( 0f, specularColor.W );
+            pbr["roughnessFactor"] = specularPower > 0f
+                ? Math.Clamp( MathF.Sqrt( 2f / ( specularPower + 2f ) ), 0.04f, 1f )
+                : 1f;
 
-            int diffuse = tex.Add( material.DiffuseMap, !opaque );
+            int diffuse = tex.Add( material.DiffuseMap, needsAlpha );
             if ( diffuse >= 0 )
             {
                 pbr["baseColorTexture"] = new Dictionary<string, object> { { "index", diffuse } };
-                pbr["baseColorFactor"] = new float[] { 1f, 1f, 1f, 1f };
+                pbr["baseColorFactor"] = new float[] { Fin( baseColor.X ), Fin( baseColor.Y ), Fin( baseColor.Z ), Fin( baseColor.W ) };
             }
             else
             {
-                var c = material.LegacyParameters != null ? material.LegacyParameters.DiffuseColor : new Vector4( 0.8f, 0.8f, 0.8f, 1f );
-                pbr["baseColorFactor"] = new float[] { Fin( c.X ), Fin( c.Y ), Fin( c.Z ), opaque ? 1f : Fin( c.W ) };
+                var c = legacy != null && material.Flags.HasFlag( MaterialFlags.HasDiffuseColor )
+                    ? legacy.DiffuseColor
+                    : new Vector4( 0.8f, 0.8f, 0.8f, 1f );
+                baseColor = c;
+                pbr["baseColorFactor"] = new float[] { Fin( c.X ), Fin( c.Y ), Fin( c.Z ), alphaBlend ? Fin( c.W ) : 1f };
             }
+            if ( material.Flags.HasFlag( MaterialFlags.HasEmissiveColor ) )
+                d["emissiveFactor"] = new float[] { Fin( emissiveColor.X ), Fin( emissiveColor.Y ), Fin( emissiveColor.Z ) };
             d["pbrMetallicRoughness"] = pbr;
 
             // Todos os mapas do material vão em extras (o glTF só tem lugar para alguns),
             // incluindo o mapa de destaque/brilho e as informações de blend do jogo.
             var maps = new Dictionary<string, object>();
-            AddMap( maps, "diffuse", material.DiffuseMap, tex, !opaque );
+            AddMap( maps, "diffuse", material.DiffuseMap, tex, needsAlpha );
             AddMap( maps, "normal", material.NormalMap, tex, false );
             AddMap( maps, "specular", material.SpecularMap, tex, false );
             AddMap( maps, "reflection", material.ReflectionMap, tex, false );
@@ -462,13 +539,64 @@ namespace GFDLibrary.Conversion
             AddMap( maps, "shadow", material.ShadowMap, tex, false );
             AddMap( maps, "map10", material.TextureMap10, tex, false );
 
+            var type0 = material.Attributes?.OfType<MaterialAttributeType0>().FirstOrDefault();
+            var type1 = material.Attributes?.OfType<MaterialAttributeType1>().FirstOrDefault();
+            var type4 = material.Attributes?.OfType<MaterialAttributeType4>().FirstOrDefault();
+
             var gfd = new Dictionary<string, object>();
             gfd["drawMethod"] = material.DrawMethod.ToString();
             gfd["alphaClip"] = ( int )material.AlphaClip;
             gfd["alphaClipMode"] = material.AlphaClipMode.ToString();
+            gfd["ambientColor"] = new float[] { Fin( ambientColor.X ), Fin( ambientColor.Y ), Fin( ambientColor.Z ), Fin( ambientColor.W ) };
+            gfd["diffuseColor"] = new float[] { Fin( baseColor.X ), Fin( baseColor.Y ), Fin( baseColor.Z ), Fin( baseColor.W ) };
+            gfd["emissiveColor"] = new float[] { Fin( emissiveColor.X ), Fin( emissiveColor.Y ), Fin( emissiveColor.Z ), Fin( emissiveColor.W ) };
+            gfd["specularColor"] = new float[] { Fin( specularColor.X ), Fin( specularColor.Y ), Fin( specularColor.Z ), Fin( specularColor.W ) };
+            gfd["reflectivity"] = legacy?.Reflectivity ?? 0f;
+            gfd["diffusivity"] = legacy?.Diffusivity ?? 0f;
+            gfd["hasDiffuseMap"] = material.DiffuseMap != null;
+            gfd["sourceColors"] = legacy == null ? null : new Dictionary<string, object>
+            {
+                { "ambient", new float[] { Fin( legacy.AmbientColor.X ), Fin( legacy.AmbientColor.Y ), Fin( legacy.AmbientColor.Z ), Fin( legacy.AmbientColor.W ) } },
+                { "diffuse", new float[] { Fin( legacy.DiffuseColor.X ), Fin( legacy.DiffuseColor.Y ), Fin( legacy.DiffuseColor.Z ), Fin( legacy.DiffuseColor.W ) } },
+                { "emissive", new float[] { Fin( legacy.EmissiveColor.X ), Fin( legacy.EmissiveColor.Y ), Fin( legacy.EmissiveColor.Z ), Fin( legacy.EmissiveColor.W ) } },
+                { "specular", new float[] { Fin( legacy.SpecularColor.X ), Fin( legacy.SpecularColor.Y ), Fin( legacy.SpecularColor.Z ), Fin( legacy.SpecularColor.W ) } },
+            };
+            gfd["blendSourceColor"] = material.BlendSourceColor;
+            gfd["blendDestinationColor"] = material.BlendDestinationColor;
+            gfd["sourceAlpha"] = material.SourceAlpha;
+            gfd["destinationAlpha"] = material.DestinationAlpha;
+            gfd["disableBackfaceCulling"] = material.DisableBackfaceCulling;
+            gfd["flags2Value"] = ( int )material.Flags2;
+            gfd["flagsValue"] = unchecked( ( int )material.Flags );
+            gfd["texCoordFlags0"] = material.TexCoordFlags0;
+            gfd["texCoordFlags1"] = material.TexCoordFlags1;
             gfd["highlightMapBlendMode"] = material.HighlightMapBlendMode.ToString();
+            gfd["highlightMapBlendModeValue"] = ( int )material.HighlightMapBlendMode;
             gfd["flags"] = material.Flags.ToString();
             gfd["hasUVAnimation"] = material.Flags.HasFlag( MaterialFlags.HasUVAnimation );
+            gfd["legacyAttributes"] = new Dictionary<string, object>
+            {
+                ["type0"] = type0 == null ? null : new Dictionary<string, object>
+                {
+                    ["present"] = true,
+                    ["color"] = new[] { Fin( type0.Color.X ), Fin( type0.Color.Y ), Fin( type0.Color.Z ), Fin( type0.Color.W ) },
+                    ["lightThreshold"] = Fin( type0.LightTreshold ), ["lightFactor"] = Fin( type0.LightFactor ),
+                    ["lightBrightness"] = Fin( type0.LightBrightness ), ["shadowThreshold"] = Fin( type0.ShadowTreshold ),
+                    ["shadowFactor"] = Fin( type0.ShadowFactor ), ["flagsValue"] = ( int )type0.Type0Flags
+                },
+                ["type1"] = type1 == null ? null : new Dictionary<string, object>
+                {
+                    ["present"] = true,
+                    ["lightColor"] = new[] { Fin( type1.LightColor.X ), Fin( type1.LightColor.Y ), Fin( type1.LightColor.Z ), Fin( type1.LightColor.W ) },
+                    ["lightThreshold"] = Fin( type1.LightTreshold ), ["lightFactor"] = Fin( type1.LightFactor )
+                },
+                ["type4"] = type4 == null ? null : new Dictionary<string, object>
+                {
+                    ["present"] = true,
+                    ["lightColor"] = new[] { Fin( type4.LightColor.X ), Fin( type4.LightColor.Y ), Fin( type4.LightColor.Z ), Fin( type4.LightColor.W ) },
+                    ["lightThreshold"] = Fin( type4.LightThreshold ), ["lightFactor"] = Fin( type4.LightFactor )
+                }
+            };
             gfd["maps"] = maps;
             d["extras"] = new Dictionary<string, object> { { "gfd", gfd } };
             return d;
@@ -478,7 +606,18 @@ namespace GFDLibrary.Conversion
         {
             if ( map == null || string.IsNullOrEmpty( map.Name ) ) return;
             int idx = tex.Add( map, needsAlpha );
-            maps[key] = new Dictionary<string, object> { { "name", map.Name }, { "texture", idx } };
+            maps[key] = new Dictionary<string, object>
+            {
+                { "name", map.Name }, { "texture", idx },
+                { "minificationFilter", map.MinificationFilter.ToString() },
+                { "minificationFilterValue", ( byte )map.MinificationFilter },
+                { "magnificationFilter", map.MagnificationFilter.ToString() },
+                { "magnificationFilterValue", ( byte )map.MagnificationFilter },
+                { "wrapModeU", map.WrapModeU.ToString() },
+                { "wrapModeUValue", ( byte )map.WrapModeU },
+                { "wrapModeV", map.WrapModeV.ToString() },
+                { "wrapModeVValue", ( byte )map.WrapModeV },
+            };
         }
 
         /// <summary>Converte as texturas do ModelPack em imagens do glTF, sem repetir imagens.</summary>
@@ -488,7 +627,10 @@ namespace GFDLibrary.Conversion
             private readonly ModelPack mPack;
             private readonly List<object> mImages = new List<object>();
             private readonly List<object> mTextures = new List<object>();
+            private readonly List<object> mSamplers = new List<object>();
+            private readonly Dictionary<string, int> mImageByKey = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
             private readonly Dictionary<string, int> mTextureByKey = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+            private readonly Dictionary<string, int> mSamplerByKey = new Dictionary<string, int>( StringComparer.Ordinal );
 
             public int ImageCount => mImages.Count;
 
@@ -505,51 +647,98 @@ namespace GFDLibrary.Conversion
 
                 // a mesma textura pode virar duas imagens (JPEG sem alpha e PNG com alpha), conforme o uso
                 bool alpha = needsAlpha || mOwner.mOptions.KeepAlpha;
-                string key = map.Name + ( alpha ? "|alpha" : "|opaque" );
-                if ( mTextureByKey.TryGetValue( key, out int existing ) ) return existing;
+                string imageKey = map.Name + ( alpha ? "|alpha" : "|opaque" );
+                int minFilter = ToGltfMinFilter( map.MinificationFilter );
+                int magFilter = ToGltfMagFilter( map.MagnificationFilter );
+                int wrapS = ToGltfWrap( map.WrapModeU );
+                int wrapT = ToGltfWrap( map.WrapModeV );
+                string samplerKey = $"{minFilter}:{magFilter}:{wrapS}:{wrapT}";
+                string textureKey = imageKey + "|" + samplerKey;
+                if ( mTextureByKey.TryGetValue( textureKey, out int existing ) ) return existing;
 
-                if ( !mPack.Textures.TryGetTexture( map.Name, out var texture ) || texture.Data == null || texture.Data.Length == 0 )
+                int imageIndex;
+                if ( !mImageByKey.TryGetValue( imageKey, out imageIndex ) )
                 {
-                    mOwner.mReport.Warnings.Add( $"Textura '{map.Name}' não está no arquivo (provavelmente externa)." );
-                    mTextureByKey[key] = -1;
-                    return -1;
+                    if ( !mPack.Textures.TryGetTexture( map.Name, out var texture ) || texture.Data == null || texture.Data.Length == 0 )
+                    {
+                        mOwner.mReport.Warnings.Add( $"Textura '{map.Name}' não está no arquivo (provavelmente externa)." );
+                        mTextureByKey[textureKey] = -1;
+                        return -1;
+                    }
+
+                    byte[] bytes;
+                    string mime;
+                    try
+                    {
+                        using ( var bitmap = TextureDecoder.Decode( texture ) )
+                            bytes = mOwner.EncodeImage( bitmap, alpha, out mime );
+                    }
+                    catch ( Exception ex )
+                    {
+                        mOwner.mReport.Warnings.Add( $"Não consegui decodificar a textura '{map.Name}': {ex.Message}" );
+                        mTextureByKey[textureKey] = -1;
+                        return -1;
+                    }
+
+                    int view = mOwner.AddBufferView( bytes, null );
+                    mImages.Add( new Dictionary<string, object>
+                    {
+                        { "name", Path.GetFileNameWithoutExtension( map.Name ) },
+                        { "mimeType", mime },
+                        { "bufferView", view },
+                    } );
+                    imageIndex = mImages.Count - 1;
+                    mImageByKey[imageKey] = imageIndex;
                 }
 
-                byte[] bytes;
-                string mime;
-                try
+                if ( !mSamplerByKey.TryGetValue( samplerKey, out int samplerIndex ) )
                 {
-                    using ( var bitmap = TextureDecoder.Decode( texture ) )
-                        bytes = mOwner.EncodeImage( bitmap, alpha, out mime );
-                }
-                catch ( Exception ex )
-                {
-                    mOwner.mReport.Warnings.Add( $"Não consegui decodificar a textura '{map.Name}': {ex.Message}" );
-                    mTextureByKey[key] = -1;
-                    return -1;
+                    samplerIndex = mSamplers.Count;
+                    mSamplers.Add( new Dictionary<string, object>
+                    {
+                        { "magFilter", magFilter }, { "minFilter", minFilter },
+                        { "wrapS", wrapS }, { "wrapT", wrapT },
+                    } );
+                    mSamplerByKey[samplerKey] = samplerIndex;
                 }
 
-                int view = mOwner.AddBufferView( bytes, null );
-                mImages.Add( new Dictionary<string, object>
-                {
-                    { "name", Path.GetFileNameWithoutExtension( map.Name ) },
-                    { "mimeType", mime },
-                    { "bufferView", view },
-                } );
-                mTextures.Add( new Dictionary<string, object> { { "sampler", 0 }, { "source", mImages.Count - 1 } } );
-                mTextureByKey[key] = mTextures.Count - 1;
+                mTextures.Add( new Dictionary<string, object> { { "sampler", samplerIndex }, { "source", imageIndex } } );
+                mTextureByKey[textureKey] = mTextures.Count - 1;
                 return mTextures.Count - 1;
             }
+
+            private static int ToGltfMinFilter( TextureFilteringMethod filter ) => filter switch
+            {
+                TextureFilteringMethod.Nearest => 9728,
+                TextureFilteringMethod.Linear => 9729,
+                TextureFilteringMethod.Nearest_Nearest => 9984,
+                TextureFilteringMethod.Linear_Nearest => 9985,
+                TextureFilteringMethod.Nearest_Linear => 9986,
+                TextureFilteringMethod.Linear_Linear => 9987,
+                TextureFilteringMethod.ConvolutionMin => 9987,
+                TextureFilteringMethod.ConvolutionMag => 9987,
+                _ => 9987,
+            };
+
+            private static int ToGltfMagFilter( TextureFilteringMethod filter ) => filter switch
+            {
+                TextureFilteringMethod.Nearest or TextureFilteringMethod.Nearest_Nearest or TextureFilteringMethod.Linear_Nearest => 9728,
+                _ => 9729,
+            };
+
+            private static int ToGltfWrap( TextureWrapMethod wrap ) => wrap switch
+            {
+                TextureWrapMethod.Mirror => 33648,
+                TextureWrapMethod.Clamp or TextureWrapMethod.Border => 33071,
+                _ => 10497,
+            };
 
             public void WriteTo( Dictionary<string, object> root )
             {
                 if ( mTextures.Count == 0 ) return;
                 root["images"] = mImages;
                 root["textures"] = mTextures;
-                root["samplers"] = new object[]
-                {
-                    new Dictionary<string, object> { { "magFilter", 9729 }, { "minFilter", 9987 }, { "wrapS", 10497 }, { "wrapT", 10497 } },
-                };
+                root["samplers"] = mSamplers;
             }
         }
 

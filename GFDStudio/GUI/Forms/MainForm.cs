@@ -143,7 +143,8 @@ namespace GFDStudio.GUI.Forms
             mContentPanel.Controls.Add(ModelViewControl.Instance);
             ModelViewControl.Instance.SetSceneLighting(mVelvetRoomEditor.GetLightingSettings());
             ModelViewControl.Instance.LoadScene(items);
-            AppDiagnostics.SetStage("Velvet Room scene attached; waiting for first OpenGL frame");
+            ModelViewControl.Instance.ScheduleSceneViewportRefresh();
+            AppDiagnostics.SetStage("Velvet Room scene attached; scheduling a viewport refresh after layout");
         }
 
         //

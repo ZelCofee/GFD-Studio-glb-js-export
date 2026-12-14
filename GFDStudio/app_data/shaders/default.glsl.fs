@@ -6,6 +6,7 @@
 in vec3 fPosition;
 in vec3 fNormal;
 in vec3 fFacingNormal;
+in vec3 fWorldPosition;
 in vec2 fTex0;
 in vec2 fTex1;
 in vec2 fTex2;
@@ -88,6 +89,27 @@ uniform float uMatToonShadowFactor;
 uniform vec3 uSceneAmbientColor;
 uniform vec3 uSceneDiffuseColor;
 uniform vec3 uSceneLightDirection;
+uniform bool uEnvFogEnabled;
+uniform float uEnvFogStart;
+uniform float uEnvFogEnd;
+uniform vec4 uEnvFogColor;
+uniform float uEnvFogOpacity;
+uniform bool uEnvFloorFogEnabled;
+uniform float uEnvFloorFogStart;
+uniform float uEnvFloorFogEnd;
+uniform vec4 uEnvFloorFogColor;
+uniform float uEnvFloorFogStrength;
+uniform bool uCustomCornerFogEnabled;
+uniform vec3 uCustomCornerFogCenter;
+uniform float uCustomCornerFogRadius;
+uniform float uCustomCornerFogSpread;
+uniform float uCustomCornerFogHeight;
+uniform float uCustomCornerFogDensity;
+uniform vec4 uCustomCornerFogColor;
+uniform float uCustomCornerFogVolume;
+uniform bool uCustomCornerFogMotionEnabled;
+uniform float uCustomCornerFogMotionSpeed;
+uniform float uCustomCornerFogTime;
 #define ENV_AmbientColor uSceneAmbientColor
 #define ENV_DiffuseColor uSceneDiffuseColor
 const vec3 ENV_SpecularColor = vec3(1.0);
@@ -106,6 +128,29 @@ bool hasMatFlag2(int bitFlag) {
 
 bool hasMatToonFlag(int bitFlag) {
     return ((uMatType0Flags & bitFlag) != 0);
+}
+
+float fogHash3(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float fogNoise3(vec3 p) {
+    vec3 cell = floor(p);
+    vec3 local = fract(p);
+    local = local * local * (3.0 - 2.0 * local);
+    float c000 = fogHash3(cell + vec3(0.0, 0.0, 0.0));
+    float c100 = fogHash3(cell + vec3(1.0, 0.0, 0.0));
+    float c010 = fogHash3(cell + vec3(0.0, 1.0, 0.0));
+    float c110 = fogHash3(cell + vec3(1.0, 1.0, 0.0));
+    float c001 = fogHash3(cell + vec3(0.0, 0.0, 1.0));
+    float c101 = fogHash3(cell + vec3(1.0, 0.0, 1.0));
+    float c011 = fogHash3(cell + vec3(0.0, 1.0, 1.0));
+    float c111 = fogHash3(cell + vec3(1.0, 1.0, 1.0));
+    float z0 = mix(mix(c000, c100, local.x), mix(c010, c110, local.x), local.y);
+    float z1 = mix(mix(c001, c101, local.x), mix(c011, c111, local.x), local.y);
+    return mix(z0, z1, local.z);
 }
 
 vec3 calcTangent(vec3 normal, vec3 pos, vec2 texCoord) {
@@ -464,6 +509,45 @@ void main() {
 	    else if (alphaClipMode == 5)
 	    	if(oColor.a == alphaClipFloat) discard;
         */
+    }
+
+    // Apply the ENV scene fog after material lighting and textures. Distance fog
+    // uses view-space depth; floor fog fades with world-space height.
+    float envFogFactor = 0.0;
+    if (uEnvFogEnabled && uEnvFogEnd > uEnvFogStart) {
+        envFogFactor = smoothstep(uEnvFogStart, uEnvFogEnd, length(fPosition)) * clamp(uEnvFogOpacity, 0.0, 1.0);
+    }
+    if (envFogFactor > 0.0) {
+        oColor.rgb = mix(oColor.rgb, uEnvFogColor.rgb, envFogFactor);
+    }
+    if (uEnvFloorFogEnabled && abs(uEnvFloorFogEnd - uEnvFloorFogStart) > 0.0001) {
+        // Game files can store the floor fog interval in descending order.
+        float floorLow = min(uEnvFloorFogStart, uEnvFloorFogEnd);
+        float floorHigh = max(uEnvFloorFogStart, uEnvFloorFogEnd);
+        float floorFactor = 1.0 - smoothstep(floorLow, floorHigh, fWorldPosition.y);
+        float combined = floorFactor * clamp(uEnvFloorFogColor.a * uEnvFloorFogStrength, 0.0, 1.0);
+        oColor.rgb = mix(oColor.rgb, uEnvFloorFogColor.rgb, combined);
+    }
+    if (uCustomCornerFogEnabled && uCustomCornerFogSpread > 0.0 && uCustomCornerFogHeight > 0.0) {
+        // A soft, blue annulus close to the room perimeter, fading upward.
+        float motionTime = uCustomCornerFogMotionEnabled ? uCustomCornerFogTime * uCustomCornerFogMotionSpeed : 0.0;
+        float radialDistance = length(fWorldPosition.xz - uCustomCornerFogCenter.xz);
+        float radialOffset = radialDistance - uCustomCornerFogRadius;
+        float horizontal = exp(-(radialOffset * radialOffset) / (uCustomCornerFogSpread * uCustomCornerFogSpread));
+        float vertical = 1.0 - smoothstep(uCustomCornerFogCenter.y, uCustomCornerFogCenter.y + uCustomCornerFogHeight, fWorldPosition.y);
+        float angle = atan(fWorldPosition.z - uCustomCornerFogCenter.z, fWorldPosition.x - uCustomCornerFogCenter.x);
+        float unevenness = 0.68 + 0.32 * (0.5 + 0.5 * sin(angle * 7.0 + 0.35 * sin(angle * 3.0)));
+        // World-space 3D noise gives the fog soft pockets through its height and depth.
+        // A slow offset makes those pockets drift without moving the room or camera.
+        vec3 fogPosition = (fWorldPosition - uCustomCornerFogCenter) * 0.009;
+        vec3 drift = vec3(motionTime * 0.18, motionTime * 0.035, -motionTime * 0.11);
+        float broadClouds = fogNoise3(fogPosition + drift);
+        float fineClouds = fogNoise3(fogPosition * 2.1 - drift * 0.7);
+        float cloudDensity = mix(1.0, 0.55 + 0.7 * broadClouds + 0.3 * fineClouds, clamp(uCustomCornerFogVolume, 0.0, 1.0));
+        float wisps = 0.88 + 0.12 * sin(angle * 9.0 + motionTime * 0.35 + 0.4 * sin(angle * 2.5 - motionTime * 0.18));
+        float perimeterDensity = horizontal * vertical * unevenness * wisps * cloudDensity;
+        float perimeterFogAmount = (1.0 - exp(-max(uCustomCornerFogDensity, 0.0) * perimeterDensity)) * clamp(uCustomCornerFogColor.a, 0.0, 1.0);
+        oColor.rgb = mix(oColor.rgb, uCustomCornerFogColor.rgb, perimeterFogAmount);
     }
 
     if (uIsSelected) {

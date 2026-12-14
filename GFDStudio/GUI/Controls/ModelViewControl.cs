@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows.Forms;
 using GFDLibrary;
 using GFDLibrary.Common;
@@ -63,6 +64,12 @@ namespace GFDStudio.GUI.Controls
         private readonly HashSet<GLModel> mSceneRenderFailures = new HashSet<GLModel>();
         private bool mSceneFirstRenderPending;
         private float mSceneCameraMoveSpeed = 1f;
+        private float mSceneCameraSensitivity = 1f;
+        private bool mSceneCameraInvertY;
+        private bool mSceneCameraWheelFov;
+        private string mSceneCameraFocusTarget;
+        private bool mSceneObjectMoveMode;
+        private char? mSceneMoveAxis;
         private float mSceneAnimationSpeed = 1f;
         private bool mSceneAnimationLoop = true;
         private SceneLightingSettings mSceneLighting = new SceneLightingSettings();
@@ -126,6 +133,7 @@ namespace GFDStudio.GUI.Controls
         public event EventHandler<AnimationPlaybackState> AnimationPlaybackStateChanged;
         public event EventHandler<double> AnimationTimeChanged;
         public event EventHandler SceneCameraChanged;
+        public event Action<string, System.Numerics.Vector3> SceneObjectMoved;
 
         private ModelViewControl() : base(
             new GraphicsMode( 32, 24, 0, 4 ),
@@ -473,6 +481,8 @@ namespace GFDStudio.GUI.Controls
                 var model = CreateGLModel(item.ModelPack);
                 if (item.Animation != null) model.LoadAnimation(item.Animation);
                 mSceneModels.Add((model, item));
+                int meshCount = model.Nodes?.Sum(node => node.Meshes?.Count ?? 0) ?? 0;
+                AppDiagnostics.Write("SCENE VIEWPORT", $"Created '{item.Name}': visible={item.Visible}, nodes={model.Nodes?.Count ?? 0}, meshes={meshCount}, position={item.Position}, scale={item.Scale}.");
             }
             mIsModelLoaded = mSceneModels.Count > 0;
             AnimationPlayback = AnimationPlaybackState.Stopped;
@@ -511,6 +521,26 @@ namespace GFDStudio.GUI.Controls
 
         public void SetSceneCameraMoveSpeed(float speed) => mSceneCameraMoveSpeed = Math.Clamp(speed, 0.01f, 10000f);
 
+        public void SetSceneCameraSensitivity(float sensitivity) => mSceneCameraSensitivity = Math.Clamp(sensitivity, 0.1f, 5f);
+
+        public void SetSceneCameraInvertY(bool invert) => mSceneCameraInvertY = invert;
+
+        public void SetSceneCameraWheelFov(bool useFieldOfView) => mSceneCameraWheelFov = useFieldOfView;
+
+        public void SetSceneCameraFocusTarget(string name) => mSceneCameraFocusTarget = name;
+
+        private (GLModel Model, ScenePreviewItem Item) SelectedSceneObject => mSceneModels.FirstOrDefault(x =>
+            string.Equals(x.Item?.Name, mSceneCameraFocusTarget, StringComparison.OrdinalIgnoreCase));
+
+        private void MoveSelectedSceneObject(System.Numerics.Vector3 delta)
+        {
+            var selected = SelectedSceneObject;
+            if (selected.Item == null) return;
+            selected.Item.Position += delta;
+            SceneObjectMoved?.Invoke(selected.Item.Name, selected.Item.Position);
+            Invalidate();
+        }
+
         public void SetSceneCamera(Vector3 position, Vector3 target, float fieldOfView)
         {
             if (mCamera == null) return;
@@ -537,6 +567,33 @@ namespace GFDStudio.GUI.Controls
             UpdateSceneCameraNearPlane();
             Invalidate();
             SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        public bool FrameSceneObject(string name)
+        {
+            if (!mSceneMode || mCamera == null || string.IsNullOrWhiteSpace(name)) return false;
+            var entry = mSceneModels.FirstOrDefault(x => string.Equals(x.Item?.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (entry.Item == null || entry.Model?.ModelPack?.Model == null) return false;
+
+            var model = entry.Model.ModelPack.Model;
+            var sphere = model.BoundingSphere ?? (model.BoundingBox.HasValue
+                ? BoundingSphere.Calculate(model.BoundingBox.Value)
+                : new BoundingSphere(System.Numerics.Vector3.Zero, 1f));
+            var transform = System.Numerics.Matrix4x4.CreateScale(entry.Item.Scale) *
+                            System.Numerics.Matrix4x4.CreateFromYawPitchRoll(entry.Item.Rotation.Y, entry.Item.Rotation.X, entry.Item.Rotation.Z);
+            transform.Translation = entry.Item.Position;
+            var center = System.Numerics.Vector3.Transform(sphere.Center, transform);
+            float maxScale = Math.Max(Math.Abs(entry.Item.Scale.X), Math.Max(Math.Abs(entry.Item.Scale.Y), Math.Abs(entry.Item.Scale.Z)));
+            float radius = Math.Max(sphere.Radius * maxScale, 0.05f);
+            float fov = Math.Clamp(mCamera.FieldOfView, 5f, 120f);
+            float distance = Math.Clamp(radius / MathF.Sin(MathHelper.DegreesToRadians(fov * 0.5f)) * 1.15f, 0.5f, 10000000f);
+            var target = new Vector3(center.X, center.Y, center.Z);
+            mCamera.LookAtTarget = target;
+            mCamera.Translation = target + new Vector3(0, radius * 0.18f, distance);
+            UpdateSceneCameraNearPlane();
+            Invalidate();
+            SceneCameraChanged?.Invoke(this, EventArgs.Empty);
+            return true;
         }
 
         public void SetSceneAnimationSpeed(float speed) => mSceneAnimationSpeed = Math.Clamp(speed, 0.01f, 8f);
@@ -616,6 +673,7 @@ namespace GFDStudio.GUI.Controls
         /// <param name="e"></param>
         protected override void OnLoad( EventArgs e )
         {
+            base.OnLoad(e);
             mTimeCounter = new Stopwatch();
             mTimeCounter.Start();
 
@@ -628,7 +686,9 @@ namespace GFDStudio.GUI.Controls
 
                 ExecuteTimedCallback( () =>
                 {
-                    if ( AnimationPlayback == AnimationPlaybackState.Playing )
+                    bool animateSceneFog = mSceneMode && mSceneLighting.CustomCornerFogEnabled &&
+                        mSceneLighting.CustomCornerFogMotionEnabled && mSceneLighting.CustomCornerFogMotionSpeed > 0f;
+                    if ( AnimationPlayback == AnimationPlaybackState.Playing || animateSceneFog )
                         Invalidate();
                 } );
             };
@@ -676,6 +736,10 @@ namespace GFDStudio.GUI.Controls
             {
                 bool isFirstSceneFrame = mSceneMode && mSceneFirstRenderPending;
                 if (isFirstSceneFrame) AppDiagnostics.SetStage("Starting the first Velvet Room OpenGL frame");
+                if (mSceneMode && mSceneLighting.ApplyEnvironmentClearColor && !string.IsNullOrWhiteSpace(mSceneLighting.EnvironmentSource))
+                    GL.ClearColor(mSceneLighting.EnvironmentClearColor.X, mSceneLighting.EnvironmentClearColor.Y, mSceneLighting.EnvironmentClearColor.Z, mSceneLighting.EnvironmentClearColor.W);
+                else
+                    GL.ClearColor(ClearColor);
                 // clear the buffers
                 GL.Clear( ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit );
 
@@ -691,23 +755,112 @@ namespace GFDStudio.GUI.Controls
                     var directionVector = lights.Count == 0 ? System.Numerics.Vector3.Zero :
                         lights.Aggregate(System.Numerics.Vector3.Zero, (sum, light) => sum + (light.Position - light.Target) * Math.Max(0.001f, light.Intensity));
                     var direction = directionVector.LengthSquared() < 0.0001f ? System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(1, 1, 1)) : System.Numerics.Vector3.Normalize(directionVector);
+                    if (isFirstSceneFrame)
+                    {
+                        AppDiagnostics.Write("SCENE RENDER PROFILE", JsonSerializer.Serialize(new
+                        {
+                            renderer = "GFD Studio OpenGL",
+                            viewport = new { width = ClientSize.Width, height = ClientSize.Height },
+                            camera = new
+                            {
+                                position = new[] { mCamera.Translation.X, mCamera.Translation.Y, mCamera.Translation.Z },
+                                target = mCamera.LookAtTarget.HasValue
+                                    ? new[] { mCamera.LookAtTarget.Value.X, mCamera.LookAtTarget.Value.Y, mCamera.LookAtTarget.Value.Z }
+                                    : null,
+                                fov = mCamera.FieldOfView
+                            },
+                            sceneLighting = new
+                            {
+                                ambientColor = new[] { mSceneLighting.AmbientColor.X, mSceneLighting.AmbientColor.Y, mSceneLighting.AmbientColor.Z },
+                                ambientIntensity = mSceneLighting.AmbientIntensity,
+                                lights = lights.Select(light => new
+                                {
+                                    light.Name, light.Type, light.Enabled, light.Dynamic,
+                                    color = new[] { light.Color.X, light.Color.Y, light.Color.Z },
+                                    light.Intensity,
+                                    position = new[] { light.Position.X, light.Position.Y, light.Position.Z },
+                                    target = new[] { light.Target.X, light.Target.Y, light.Target.Z },
+                                    light.Range, light.Decay, light.SpotAngle, light.Penumbra
+                                }).ToArray(),
+                                previewDiffuseScale = lightScale,
+                                previewDiffuseColor = new[] { diffuse.X, diffuse.Y, diffuse.Z },
+                                previewDiffuseDirection = new[] { direction.X, direction.Y, direction.Z },
+                                environmentSource = mSceneLighting.EnvironmentSource,
+                                hasCharacterLighting = mSceneLighting.EnvironmentHasCharacterLighting,
+                                characterAmbient = new[] { mSceneLighting.EnvironmentCharacterAmbient.X, mSceneLighting.EnvironmentCharacterAmbient.Y, mSceneLighting.EnvironmentCharacterAmbient.Z },
+                                characterDiffuse = new[] { mSceneLighting.EnvironmentCharacterDiffuse.X, mSceneLighting.EnvironmentCharacterDiffuse.Y, mSceneLighting.EnvironmentCharacterDiffuse.Z },
+                                characterLightDirection = new[] { mSceneLighting.EnvironmentCharacterLightDirection.X, mSceneLighting.EnvironmentCharacterLightDirection.Y, mSceneLighting.EnvironmentCharacterLightDirection.Z }
+                            }
+                        }));
+                    }
                     foreach (var entry in mSceneModels)
                     {
                         if (!entry.Item.Visible || mSceneRenderFailures.Contains(entry.Model)) continue;
+                        bool useCharacterLighting = mSceneLighting.EnvironmentHasCharacterLighting &&
+                            entry.Item.Name != null && entry.Item.Name.Length > 1 &&
+                            char.ToUpperInvariant(entry.Item.Name[0]) == 'C' && char.IsDigit(entry.Item.Name[1]);
                         var transform = System.Numerics.Matrix4x4.CreateScale(entry.Item.Scale) *
                                         System.Numerics.Matrix4x4.CreateFromYawPitchRoll(entry.Item.Rotation.Y, entry.Item.Rotation.X, entry.Item.Rotation.Z);
                         transform.Translation = entry.Item.Position;
                         try
                         {
+                            if (isFirstSceneFrame)
+                            {
+                                int meshCount = entry.Model.Nodes?.Sum(node => node.Meshes?.Count ?? 0) ?? 0;
+                                AppDiagnostics.Write("SCENE OBJECT PROFILE", JsonSerializer.Serialize(new
+                                {
+                                    name = entry.Item.Name,
+                                    visible = entry.Item.Visible,
+                                    meshCount,
+                                    lightingMode = useCharacterLighting ? "environment-character" : "scene",
+                                    ambient = useCharacterLighting
+                                        ? new[] { mSceneLighting.EnvironmentCharacterAmbient.X * mSceneLighting.AmbientIntensity, mSceneLighting.EnvironmentCharacterAmbient.Y * mSceneLighting.AmbientIntensity, mSceneLighting.EnvironmentCharacterAmbient.Z * mSceneLighting.AmbientIntensity }
+                                        : new[] { mSceneLighting.AmbientColor.X * mSceneLighting.AmbientIntensity, mSceneLighting.AmbientColor.Y * mSceneLighting.AmbientIntensity, mSceneLighting.AmbientColor.Z * mSceneLighting.AmbientIntensity },
+                                    diffuse = useCharacterLighting
+                                        ? new[] { mSceneLighting.EnvironmentCharacterDiffuse.X, mSceneLighting.EnvironmentCharacterDiffuse.Y, mSceneLighting.EnvironmentCharacterDiffuse.Z }
+                                        : new[] { diffuse.X * lightScale, diffuse.Y * lightScale, diffuse.Z * lightScale },
+                                    direction = useCharacterLighting
+                                        ? new[] { mSceneLighting.EnvironmentCharacterLightDirection.X, mSceneLighting.EnvironmentCharacterLightDirection.Y, mSceneLighting.EnvironmentCharacterLightDirection.Z }
+                                        : new[] { direction.X, direction.Y, direction.Z },
+                                    transform = new
+                                    {
+                                        position = new[] { entry.Item.Position.X, entry.Item.Position.Y, entry.Item.Position.Z },
+                                        rotation = new[] { entry.Item.Rotation.X, entry.Item.Rotation.Y, entry.Item.Rotation.Z },
+                                        scale = new[] { entry.Item.Scale.X, entry.Item.Scale.Y, entry.Item.Scale.Z }
+                                    },
+                                    animationTime = AnimationTime
+                                }));
+                            }
                             entry.Model.Draw(new DrawContext
                             {
                                 ShaderRegistry = mShaderRegistry,
                                 Camera = mCamera,
                                 AnimationTime = AnimationTime,
                                 ModelTransform = transform,
-                                SceneAmbientColor = mSceneLighting.AmbientColor * mSceneLighting.AmbientIntensity,
-                                SceneDiffuseColor = diffuse * lightScale,
-                                SceneLightDirection = direction
+                                SceneAmbientColor = (useCharacterLighting ? mSceneLighting.EnvironmentCharacterAmbient : mSceneLighting.AmbientColor) * mSceneLighting.AmbientIntensity,
+                                SceneDiffuseColor = useCharacterLighting ? mSceneLighting.EnvironmentCharacterDiffuse : diffuse * lightScale,
+                                SceneLightDirection = useCharacterLighting ? mSceneLighting.EnvironmentCharacterLightDirection : direction,
+                                EnvironmentFogEnabled = !string.IsNullOrWhiteSpace(mSceneLighting.EnvironmentSource) && mSceneLighting.EnvironmentFogEnabled,
+                                EnvironmentFogStart = mSceneLighting.EnvironmentFogStart,
+                                EnvironmentFogEnd = mSceneLighting.EnvironmentFogEnd,
+                                EnvironmentFogColor = mSceneLighting.EnvironmentFogColor,
+                                EnvironmentFogOpacity = mSceneLighting.EnvironmentFogOpacity * mSceneLighting.EnvironmentFogStrength,
+                                EnvironmentFloorFogEnabled = !string.IsNullOrWhiteSpace(mSceneLighting.EnvironmentSource) && mSceneLighting.EnvironmentFloorFogEnabled,
+                                EnvironmentFloorFogStart = mSceneLighting.EnvironmentFloorFogStart,
+                                EnvironmentFloorFogEnd = mSceneLighting.EnvironmentFloorFogEnd,
+                                EnvironmentFloorFogColor = mSceneLighting.EnvironmentFloorFogColor,
+                                EnvironmentFloorFogStrength = mSceneLighting.EnvironmentFloorFogStrength,
+                                CustomCornerFogEnabled = mSceneLighting.CustomCornerFogEnabled,
+                                CustomCornerFogCenter = mSceneLighting.CustomCornerFogCenter,
+                                CustomCornerFogRadius = mSceneLighting.CustomCornerFogRadius,
+                                CustomCornerFogSpread = mSceneLighting.CustomCornerFogSpread,
+                                CustomCornerFogHeight = mSceneLighting.CustomCornerFogHeight,
+                                CustomCornerFogDensity = mSceneLighting.CustomCornerFogDensity,
+                                CustomCornerFogColor = mSceneLighting.CustomCornerFogColor,
+                                CustomCornerFogVolume = mSceneLighting.CustomCornerFogVolume,
+                                CustomCornerFogMotionEnabled = mSceneLighting.CustomCornerFogMotionEnabled,
+                                CustomCornerFogMotionSpeed = mSceneLighting.CustomCornerFogMotionSpeed,
+                                CustomCornerFogTime = (float)(mTimeCounter?.Elapsed.TotalSeconds ?? 0)
                             });
                         }
                         catch (Exception ex)
@@ -750,6 +903,7 @@ namespace GFDStudio.GUI.Controls
                 if (isFirstSceneFrame)
                 {
                     mSceneFirstRenderPending = false;
+                    AppDiagnostics.Write("SCENE VIEWPORT", $"Frame summary: {mSceneModels.Count} models, {mSceneModels.Count(x => x.Item.Visible)} visible, {mSceneRenderFailures.Count} render failures.");
                     AppDiagnostics.SetStage("First Velvet Room OpenGL frame completed");
                 }
             } );
@@ -773,11 +927,56 @@ namespace GFDStudio.GUI.Controls
         /// <param name="e"></param>
         protected override void OnResize( EventArgs e )
         {
-            if ( !mCanRender || !mIsModelLoaded || mCamera == null || Width <= 0 || Height <= 0 )
+            base.OnResize(e);
+            RefreshOpenGLViewport();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            if (IsHandleCreated && !IsDisposed)
+                BeginInvoke((Action)RefreshOpenGLViewport);
+        }
+
+        private void RefreshOpenGLViewport()
+        {
+            if (!mCanRender || IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0)
                 return;
 
-            mCamera.AspectRatio = (float)Width / Height;
-            GL.Viewport( ClientRectangle );
+            try
+            {
+                MakeCurrent();
+                GL.Viewport(0, 0, ClientSize.Width, ClientSize.Height);
+                if (mCamera != null)
+                {
+                    mCamera.AspectRatio = (float)ClientSize.Width / ClientSize.Height;
+                    UpdateSceneCameraNearPlane();
+                }
+                if (mIsModelLoaded) Invalidate();
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Write("VIEWPORT RESIZE", $"Could not refresh the OpenGL viewport at {ClientSize.Width}x{ClientSize.Height}, DPI {DeviceDpi}.", ex);
+            }
+        }
+
+        /// <summary>
+        /// Rebuild the OpenGL viewport after the Velvet Room control has been
+        /// reparented into its tab and the imported scene/camera have settled.
+        /// </summary>
+        public void ScheduleSceneViewportRefresh()
+        {
+            if (!mCanRender || IsDisposed || !IsHandleCreated)
+                return;
+
+            BeginInvoke((Action)(() =>
+            {
+                if (IsDisposed || !IsHandleCreated || !Visible || !mSceneMode || !mIsModelLoaded)
+                    return;
+
+                RefreshOpenGLViewport();
+                Refresh();
+            }));
         }
 
         /// <summary>
@@ -1117,6 +1316,21 @@ namespace GFDStudio.GUI.Controls
                 if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
                 {
                     var delta = GetMouseLocationDelta(e.Location);
+                    if (mSceneObjectMoveMode && left)
+                    {
+                        var forward = OpenTK.Vector3.Normalize(lookAt - mCamera.Translation);
+                        var rightAxis = OpenTK.Vector3.Normalize(OpenTK.Vector3.Cross(forward, OpenTK.Vector3.UnitY));
+                        var upAxis = OpenTK.Vector3.Normalize(OpenTK.Vector3.Cross(rightAxis, forward));
+                        float unitsPerPixel = Math.Max((mCamera.Translation - lookAt).Length / Math.Max(300, ClientSize.Height), 0.01f);
+                        var worldDelta = -rightAxis * (delta.X * unitsPerPixel) + upAxis * (delta.Y * unitsPerPixel);
+                        var moveDelta = new System.Numerics.Vector3(worldDelta.X, worldDelta.Y, worldDelta.Z);
+                        if (mSceneMoveAxis == 'X') moveDelta = new System.Numerics.Vector3(moveDelta.X, 0, 0);
+                        else if (mSceneMoveAxis == 'Y') moveDelta = new System.Numerics.Vector3(0, moveDelta.Y, 0);
+                        else if (mSceneMoveAxis == 'Z') moveDelta = new System.Numerics.Vector3(0, 0, moveDelta.Z);
+                        MoveSelectedSceneObject(moveDelta);
+                        mLastMouseLocation = e.Location;
+                        return;
+                    }
                     var offset = mCamera.Translation - lookAt;
                     float distance = Math.Max(offset.Length, 1f);
                     if (right)
@@ -1132,12 +1346,13 @@ namespace GFDStudio.GUI.Controls
                     }
                     else
                     {
-                        var yaw = OpenTK.Quaternion.FromAxisAngle(OpenTK.Vector3.UnitY, -delta.X * 0.005f);
+                        float radiansPerPixel = MathHelper.DegreesToRadians(mCamera.FieldOfView) / Math.Max(300, ClientSize.Height) * 1.1f * mSceneCameraSensitivity;
+                        var yaw = OpenTK.Quaternion.FromAxisAngle(OpenTK.Vector3.UnitY, -delta.X * radiansPerPixel);
                         offset = OpenTK.Vector3.Transform(offset, yaw);
                         var rightVector = OpenTK.Vector3.Cross(OpenTK.Vector3.Normalize(-offset), OpenTK.Vector3.UnitY);
                         if (rightVector.LengthSquared < 0.000001f) rightVector = OpenTK.Vector3.UnitX;
                         var rightAxis = OpenTK.Vector3.Normalize(rightVector);
-                        var pitch = OpenTK.Quaternion.FromAxisAngle(rightAxis, -delta.Y * 0.005f);
+                        var pitch = OpenTK.Quaternion.FromAxisAngle(rightAxis, -delta.Y * radiansPerPixel * (mSceneCameraInvertY ? -1f : 1f));
                         var pitched = OpenTK.Vector3.Transform(offset, pitch);
                         if (Math.Abs(OpenTK.Vector3.Normalize(-pitched).Y) < 0.995f) offset = pitched;
                         mCamera.Translation = lookAt + offset;
@@ -1180,11 +1395,17 @@ namespace GFDStudio.GUI.Controls
 
             if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
             {
-                var offset = mCamera.Translation - lookAt;
-                float factor = MathF.Pow(0.75f, e.Delta / 120f);
-                var direction = offset.Length < 0.0001f ? OpenTK.Vector3.UnitZ : OpenTK.Vector3.Normalize(offset);
-                float distance = Math.Clamp(offset.Length * factor, 0.0001f, 10000000f);
-                mCamera.Translation = lookAt + direction * distance;
+                bool useFov = mSceneCameraWheelFov != (ModifierKeys.HasFlag(Keys.Control) || ModifierKeys.HasFlag(Keys.Alt));
+                if (useFov)
+                    mCamera.FieldOfView = Math.Clamp(mCamera.FieldOfView * MathF.Pow(0.93f, e.Delta / 120f), 5f, 120f);
+                else
+                {
+                    var offset = mCamera.Translation - lookAt;
+                    float factor = MathF.Pow(0.9f, e.Delta / 120f);
+                    var direction = offset.Length < 0.0001f ? OpenTK.Vector3.UnitZ : OpenTK.Vector3.Normalize(offset);
+                    float distance = Math.Clamp(offset.Length * factor, 0.0001f, 10000000f);
+                    mCamera.Translation = lookAt + direction * distance;
+                }
                 UpdateSceneCameraNearPlane();
                 Invalidate();
                 SceneCameraChanged?.Invoke(this, EventArgs.Empty);
@@ -1204,8 +1425,50 @@ namespace GFDStudio.GUI.Controls
         {
             if (mSceneMode && mCamera?.LookAtTarget is OpenTK.Vector3 lookAt)
             {
+                if (e.KeyCode == Keys.G)
+                {
+                    mSceneObjectMoveMode = !mSceneObjectMoveMode;
+                    mSceneMoveAxis = null;
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    Invalidate();
+                    return;
+                }
+                if (mSceneObjectMoveMode)
+                {
+                    if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter) { mSceneObjectMoveMode = false; mSceneMoveAxis = null; }
+                    else if (e.KeyCode is Keys.X or Keys.Y or Keys.Z) mSceneMoveAxis = char.ToUpperInvariant((char)e.KeyCode);
+                    else
+                    {
+                        const float step = 25f;
+                        float scale = e.Shift ? 5f : 1f;
+                        var forward = OpenTK.Vector3.Normalize(lookAt - mCamera.Translation);
+                        var right = OpenTK.Vector3.Normalize(OpenTK.Vector3.Cross(forward, OpenTK.Vector3.UnitY));
+                        var up = OpenTK.Vector3.Normalize(OpenTK.Vector3.Cross(right, forward));
+                        var axisDelta = e.KeyCode switch
+                        {
+                            Keys.Left or Keys.A => -right * step,
+                            Keys.Right or Keys.D => right * step,
+                            Keys.Up or Keys.W => forward * step,
+                            Keys.Down or Keys.S => -forward * step,
+                            Keys.Q => -OpenTK.Vector3.UnitY * step,
+                            Keys.E => OpenTK.Vector3.UnitY * step,
+                            _ => OpenTK.Vector3.Zero
+                        } * scale;
+                        if (mSceneMoveAxis == 'X') axisDelta = new OpenTK.Vector3(axisDelta.X, 0, 0);
+                        else if (mSceneMoveAxis == 'Y') axisDelta = new OpenTK.Vector3(0, axisDelta.Y, 0);
+                        else if (mSceneMoveAxis == 'Z') axisDelta = new OpenTK.Vector3(0, 0, axisDelta.Z);
+                        MoveSelectedSceneObject(new System.Numerics.Vector3(axisDelta.X, axisDelta.Y, axisDelta.Z));
+                    }
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    Invalidate();
+                    return;
+                }
                 if (e.KeyCode == Keys.Space)
                     FrameScene();
+                else if (e.KeyCode == Keys.F)
+                    FrameSceneObject(mSceneCameraFocusTarget);
                 else
                 {
                     var forward = OpenTK.Vector3.Normalize(lookAt - mCamera.Translation);
@@ -1213,7 +1476,7 @@ namespace GFDStudio.GUI.Controls
                     if (rightVector.LengthSquared < 0.000001f) rightVector = OpenTK.Vector3.UnitX;
                     var right = OpenTK.Vector3.Normalize(rightVector);
                     float distance = (mCamera.Translation - lookAt).Length;
-                    float amount = Math.Max(0.1f, distance * 0.1f) * mSceneCameraMoveSpeed;
+                    float amount = Math.Max(0.1f, distance * 0.1f) * mSceneCameraMoveSpeed * (e.Shift ? 2.5f : 1f);
                     OpenTK.Vector3 move = e.KeyCode switch
                     {
                         Keys.W or Keys.Up => forward * amount,

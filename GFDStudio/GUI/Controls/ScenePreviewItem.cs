@@ -39,6 +39,38 @@ namespace GFDStudio.GUI.Controls
     {
         public Vector3 AmbientColor { get; set; } = new Vector3(0.86f, 0.90f, 1f);
         public float AmbientIntensity { get; set; } = 0.8f;
+        public string EnvironmentSource { get; set; }
+        public bool EnvironmentHasCharacterLighting { get; set; }
+        public Vector3 EnvironmentCharacterAmbient { get; set; }
+        public Vector3 EnvironmentCharacterDiffuse { get; set; }
+        public Vector3 EnvironmentCharacterLightDirection { get; set; }
+        public bool EnvironmentFogEnabled { get; set; }
+        public bool EnvironmentAmbientFogEnabled { get; set; }
+        public float EnvironmentFogStart { get; set; }
+        public float EnvironmentFogEnd { get; set; }
+        public Vector4 EnvironmentFogColor { get; set; }
+        public float EnvironmentFogOpacity { get; set; }
+        public float EnvironmentFogStrength { get; set; } = 1f;
+        public bool EnvironmentFloorFogEnabled { get; set; }
+        public float EnvironmentFloorFogStart { get; set; }
+        public float EnvironmentFloorFogEnd { get; set; }
+        public Vector4 EnvironmentFloorFogColor { get; set; }
+        public float EnvironmentFloorFogStrength { get; set; } = 1f;
+        public bool EnvironmentBloomEnabled { get; set; }
+        public float EnvironmentBloomAmount { get; set; }
+        public Vector3 EnvironmentColorCorrection { get; set; }
+        public Vector4 EnvironmentClearColor { get; set; }
+        public bool ApplyEnvironmentClearColor { get; set; }
+        public bool CustomCornerFogEnabled { get; set; }
+        public Vector3 CustomCornerFogCenter { get; set; } = Vector3.Zero;
+        public float CustomCornerFogRadius { get; set; } = 1300f;
+        public float CustomCornerFogSpread { get; set; } = 500f;
+        public float CustomCornerFogHeight { get; set; } = 280f;
+        public float CustomCornerFogDensity { get; set; } = 2f;
+        public Vector4 CustomCornerFogColor { get; set; } = new Vector4(0.04f, 0.55f, 0.95f, 0.72f);
+        public float CustomCornerFogVolume { get; set; } = 0.7f;
+        public bool CustomCornerFogMotionEnabled { get; set; } = true;
+        public float CustomCornerFogMotionSpeed { get; set; } = 0.12f;
         public List<SceneLightSettings> Lights { get; } = new List<SceneLightSettings>();
     }
 }

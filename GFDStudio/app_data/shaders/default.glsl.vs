@@ -16,6 +16,7 @@ layout(location = 9) in vec4 vColor2;
 out vec3 fPosition;
 out vec3 fNormal;
 out vec3 fFacingNormal;
+out vec3 fWorldPosition;
 out vec2 fTex0;
 out vec2 fTex1;
 out vec2 fTex2;
@@ -31,6 +32,7 @@ void main() {
     fPosition = (uModelView * vec4(vPosition, 1.0)).xyz;
     fNormal = vNormal.xyz;
     fFacingNormal = (uModelView * vec4(vNormal, 0.0)).xyz;
+    fWorldPosition = (uModel * vec4(vPosition, 1.0)).xyz;
     fTex0 = vTex0;
     fTex1 = vTex1;
     fTex2 = vTex2;
